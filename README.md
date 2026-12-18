@@ -10,6 +10,8 @@ example a 1080p x265 or AV1 release) from a quality profile you choose.
 It is a single Go binary with a small dashboard (htmx, templ, Tailwind CSS with
 daisyUI) and an SQLite database.
 
+![The jellyseen dashboard after its first job: 119.5 GB saved, 27 files replaced and 14 still searching](docs/dashboard.png)
+
 ## How it works
 
 jellyseen works in two steps, each a **job**:
