@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/indiependente/jellyseen/internal/store"
 )
 
 // GB formats a size in bytes as gigabytes.
@@ -44,6 +46,23 @@ func Took(start, end int64) string {
 }
 
 func count(n int64) string { return strconv.FormatInt(n, 10) }
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+
+	return many
+}
+
+func total(items []store.ListJobItemsRow) int64 {
+	var sum int64
+	for _, it := range items {
+		sum += it.OldSize
+	}
+
+	return sum
+}
 
 var labels = map[string]string{
 	// files

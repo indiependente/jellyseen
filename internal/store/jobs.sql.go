@@ -34,10 +34,21 @@ func (q *Queries) AddJobItem(ctx context.Context, arg AddJobItemParams) error {
 	return err
 }
 
+const applyJobFor = `-- name: ApplyJobFor :one
+SELECT id FROM jobs WHERE source_job_id = ? ORDER BY id LIMIT 1
+`
+
+func (q *Queries) ApplyJobFor(ctx context.Context, sourceJobID int64) (int64, error) {
+	row := q.db.QueryRowContext(ctx, applyJobFor, sourceJobID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const claimNextJob = `-- name: ClaimNextJob :one
 UPDATE jobs SET state = 'running', started_at = ?
 WHERE id = (SELECT id FROM jobs WHERE state = 'queued' ORDER BY id LIMIT 1)
-RETURNING id, dry_run, "trigger", state, error, found, searched, created_at, started_at, finished_at
+RETURNING id, dry_run, "trigger", state, error, found, searched, created_at, started_at, finished_at, source_job_id
 `
 
 func (q *Queries) ClaimNextJob(ctx context.Context, startedAt int64) (Job, error) {
@@ -54,6 +65,7 @@ func (q *Queries) ClaimNextJob(ctx context.Context, startedAt int64) (Job, error
 		&i.CreatedAt,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.SourceJobID,
 	)
 	return i, err
 }
@@ -70,17 +82,23 @@ func (q *Queries) CountPendingScheduledJobs(ctx context.Context) (int64, error) 
 }
 
 const enqueueJob = `-- name: EnqueueJob :one
-INSERT INTO jobs (dry_run, trigger, created_at) VALUES (?, ?, ?) RETURNING id
+INSERT INTO jobs (dry_run, trigger, source_job_id, created_at) VALUES (?, ?, ?, ?) RETURNING id
 `
 
 type EnqueueJobParams struct {
-	DryRun    int64
-	Trigger   string
-	CreatedAt int64
+	DryRun      int64
+	Trigger     string
+	SourceJobID int64
+	CreatedAt   int64
 }
 
 func (q *Queries) EnqueueJob(ctx context.Context, arg EnqueueJobParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, enqueueJob, arg.DryRun, arg.Trigger, arg.CreatedAt)
+	row := q.db.QueryRowContext(ctx, enqueueJob,
+		arg.DryRun,
+		arg.Trigger,
+		arg.SourceJobID,
+		arg.CreatedAt,
+	)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
@@ -121,7 +139,7 @@ func (q *Queries) FinishJob(ctx context.Context, arg FinishJobParams) error {
 }
 
 const getJob = `-- name: GetJob :one
-SELECT id, dry_run, "trigger", state, error, found, searched, created_at, started_at, finished_at FROM jobs WHERE id = ?
+SELECT id, dry_run, "trigger", state, error, found, searched, created_at, started_at, finished_at, source_job_id FROM jobs WHERE id = ?
 `
 
 func (q *Queries) GetJob(ctx context.Context, id int64) (Job, error) {
@@ -138,6 +156,7 @@ func (q *Queries) GetJob(ctx context.Context, id int64) (Job, error) {
 		&i.CreatedAt,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.SourceJobID,
 	)
 	return i, err
 }
@@ -151,6 +170,33 @@ func (q *Queries) LastScheduledJobAt(ctx context.Context) (int64, error) {
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const listJobItemIDs = `-- name: ListJobItemIDs :many
+SELECT jellyfin_id FROM job_items WHERE job_id = ?
+`
+
+func (q *Queries) ListJobItemIDs(ctx context.Context, jobID int64) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listJobItemIDs, jobID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var jellyfin_id string
+		if err := rows.Scan(&jellyfin_id); err != nil {
+			return nil, err
+		}
+		items = append(items, jellyfin_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listJobItems = `-- name: ListJobItems :many
@@ -206,7 +252,7 @@ func (q *Queries) ListJobItems(ctx context.Context, jobID int64) ([]ListJobItems
 }
 
 const listJobs = `-- name: ListJobs :many
-SELECT id, dry_run, "trigger", state, error, found, searched, created_at, started_at, finished_at FROM jobs ORDER BY id DESC LIMIT ?
+SELECT id, dry_run, "trigger", state, error, found, searched, created_at, started_at, finished_at, source_job_id FROM jobs ORDER BY id DESC LIMIT ?
 `
 
 func (q *Queries) ListJobs(ctx context.Context, limit int64) ([]Job, error) {
@@ -229,6 +275,7 @@ func (q *Queries) ListJobs(ctx context.Context, limit int64) ([]Job, error) {
 			&i.CreatedAt,
 			&i.StartedAt,
 			&i.FinishedAt,
+			&i.SourceJobID,
 		); err != nil {
 			return nil, err
 		}

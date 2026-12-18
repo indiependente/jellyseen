@@ -152,7 +152,7 @@ func newHarness(t *testing.T, watched []jellyfin.Item, dryRun bool) *harness {
 
 func (h *harness) run(t *testing.T) {
 	t.Helper()
-	res, err := h.r.Run(t.Context(), h.dry)
+	res, err := h.r.Run(t.Context(), h.dry, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,5 +394,22 @@ func TestCheckOnlyFollowsSearches(t *testing.T) {
 	}
 	if last := h.tv.profileSets[len(h.tv.profileSets)-1]; last != [2]int{7, 4} {
 		t.Fatalf("profile not restored: %v", h.tv.profileSets)
+	}
+}
+
+func TestRunOnlyActsOnTheGivenItems(t *testing.T) {
+	h := newHarness(t, []jellyfin.Item{arrival, pilot}, false)
+	h.mv.movies[329865] = &arr.MovieInfo{ID: 3, QualityProfileID: 4, FileID: 30, Size: 20 * gb}
+	withBigEpisode(h)
+
+	res, err := h.r.Run(t.Context(), false, []string{"e1", "gone"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Found) != 1 || res.Found[0].JellyfinID != "e1" {
+		t.Fatalf("found = %+v", res.Found)
+	}
+	if len(h.mv.searches) != 0 || len(h.tv.searches) != 1 {
+		t.Fatalf("movie searches %v, tv searches %v", h.mv.searches, h.tv.searches)
 	}
 }

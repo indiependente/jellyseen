@@ -14,13 +14,16 @@ import (
 	"github.com/a-h/templ"
 
 	"github.com/indiependente/jellyseen/assets"
+	"github.com/indiependente/jellyseen/internal/jobs"
 	"github.com/indiependente/jellyseen/internal/store"
 	"github.com/indiependente/jellyseen/internal/view"
 )
 
 // Jobs is the part of jobs.Worker the dashboard uses.
 type Jobs interface {
-	Enqueue(ctx context.Context, dry bool, trigger string) (int64, error)
+	Enqueue(ctx context.Context, dry bool, trigger string, source int64) (int64, error)
+	Apply(ctx context.Context, scan int64) (int64, error)
+	AppliedBy(ctx context.Context, scan int64) (int64, error)
 	Interval(ctx context.Context) (time.Duration, error)
 	SetInterval(ctx context.Context, d time.Duration) error
 }
@@ -39,6 +42,7 @@ func New(q *store.Queries, jobs Jobs) http.Handler {
 	mux.HandleFunc("POST /jobs", s.queue)
 	mux.HandleFunc("POST /schedule", s.schedule)
 	mux.HandleFunc("GET /jobs/{id}", s.job)
+	mux.HandleFunc("POST /jobs/{id}/apply", s.apply)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(assets.Static())))
 
@@ -99,24 +103,48 @@ func fromHTMX(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// queue adds a manual job. An unchecked dry-run box sends no value.
+// queue adds a scan: a dry-run job. Searching is a second step, from the
+// scan's page.
 func (s *server) queue(w http.ResponseWriter, r *http.Request) {
 	if !fromHTMX(w, r) {
 		return
 	}
-	dry := r.FormValue("dry_run") == "on"
-	id, err := s.jobs.Enqueue(r.Context(), dry, "manual")
+	id, err := s.jobs.Enqueue(r.Context(), true, jobs.Manual, 0)
 	if err != nil {
-		fail(w, "queue the job", err)
+		fail(w, "queue the scan", err)
 
 		return
 	}
+	s.render(w, r, fmt.Sprintf("Queued scan #%d. Open it when it finishes to search and replace what it found.", id), view.Main)
+}
 
-	mode := "real"
-	if dry {
-		mode = "dry-run"
+// apply queues the search for the files a scan found, then opens the new job.
+func (s *server) apply(w http.ResponseWriter, r *http.Request) {
+	if !fromHTMX(w, r) {
+		return
 	}
-	s.render(w, r, fmt.Sprintf("Queued %s job #%d.", mode, id), view.Main)
+	scan, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.NotFound(w, r)
+
+		return
+	}
+	id, err := s.jobs.Apply(r.Context(), scan)
+	switch {
+	case errors.Is(err, jobs.ErrApplied):
+		http.Error(w, err.Error(), http.StatusConflict)
+
+		return
+	case errors.Is(err, jobs.ErrNotApplicable):
+		http.Error(w, err.Error(), http.StatusBadRequest)
+
+		return
+	case err != nil:
+		fail(w, "queue the search", err)
+
+		return
+	}
+	w.Header().Set("HX-Redirect", "/jobs/"+strconv.FormatInt(id, 10))
 }
 
 func (s *server) schedule(w http.ResponseWriter, r *http.Request) {
@@ -167,7 +195,13 @@ func (s *server) job(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
-	if err := view.JobPage(j, items).Render(r.Context(), w); err != nil {
+	applied, err := s.jobs.AppliedBy(r.Context(), id)
+	if err != nil {
+		fail(w, "load the job", err)
+
+		return
+	}
+	if err := view.JobPage(j, items, applied).Render(r.Context(), w); err != nil {
 		slog.Error("render", "err", err)
 	}
 }

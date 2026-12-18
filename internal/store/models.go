@@ -27,16 +27,17 @@ type Item struct {
 }
 
 type Job struct {
-	ID         int64
-	DryRun     int64
-	Trigger    string
-	State      string
-	Error      string
-	Found      int64
-	Searched   int64
-	CreatedAt  int64
-	StartedAt  int64
-	FinishedAt int64
+	ID          int64
+	DryRun      int64
+	Trigger     string
+	State       string
+	Error       string
+	Found       int64
+	Searched    int64
+	CreatedAt   int64
+	StartedAt   int64
+	FinishedAt  int64
+	SourceJobID int64
 }
 
 type JobItem struct {

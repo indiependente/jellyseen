@@ -44,12 +44,16 @@ const (
 	scheduleEvery   = time.Minute
 )
 
-// ErrLocked is returned when another job or check holds the lock.
-var ErrLocked = errors.New("another job or check is running")
+// Errors returned by the worker.
+var (
+	ErrLocked        = errors.New("another job or check is running")
+	ErrNotApplicable = errors.New("only a finished scan can be applied")
+	ErrApplied       = errors.New("this scan was already applied")
+)
 
 // Pass is the work a job does.
 type Pass interface {
-	Run(ctx context.Context, dry bool) (compact.Result, error)
+	Run(ctx context.Context, dry bool, only []string) (compact.Result, error)
 	Check(ctx context.Context) error
 }
 
@@ -86,13 +90,17 @@ func (w *Worker) Recover(ctx context.Context) error {
 	return errors.Join(w.q.FailRunningJobs(ctx, w.now().Unix()), w.q.ClearLocks(ctx))
 }
 
-// Enqueue adds a job to the queue and returns its id.
-func (w *Worker) Enqueue(ctx context.Context, dry bool, trigger string) (int64, error) {
+// Enqueue adds a job to the queue and returns its id. A dry job is a scan. A
+// real job with a source searches the files that scan found; without one it
+// scans and searches in one go, as scheduled jobs do.
+func (w *Worker) Enqueue(ctx context.Context, dry bool, trigger string, source int64) (int64, error) {
 	var d int64
 	if dry {
 		d = 1
 	}
-	id, err := w.q.EnqueueJob(ctx, store.EnqueueJobParams{DryRun: d, Trigger: trigger, CreatedAt: w.now().Unix()})
+	id, err := w.q.EnqueueJob(ctx, store.EnqueueJobParams{
+		DryRun: d, Trigger: trigger, SourceJobID: source, CreatedAt: w.now().Unix(),
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -102,6 +110,36 @@ func (w *Worker) Enqueue(ctx context.Context, dry bool, trigger string) (int64, 
 	}
 
 	return id, nil
+}
+
+// Apply queues a job that searches the files a finished scan found. A scan
+// can be applied once.
+func (w *Worker) Apply(ctx context.Context, scan int64) (int64, error) {
+	j, err := w.q.GetJob(ctx, scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotApplicable
+	}
+	if err != nil {
+		return 0, err
+	}
+	if j.DryRun != 1 || j.State != StateDone {
+		return 0, ErrNotApplicable
+	}
+	if id, err := w.AppliedBy(ctx, scan); err != nil || id != 0 {
+		return 0, errors.Join(err, ErrApplied)
+	}
+
+	return w.Enqueue(ctx, false, Manual, scan)
+}
+
+// AppliedBy returns the job that applied a scan, or 0.
+func (w *Worker) AppliedBy(ctx context.Context, scan int64) (int64, error) {
+	id, err := w.q.ApplyJobFor(ctx, scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+
+	return id, err
 }
 
 func (w *Worker) lock(ctx context.Context) (bool, error) {
@@ -134,8 +172,17 @@ func (w *Worker) RunNext(ctx context.Context) (bool, error) {
 	}
 
 	dry := job.DryRun == 1
-	w.log.Info("job started", "job", job.ID, "dry_run", dry, "trigger", job.Trigger)
-	res, runErr := w.pass.Run(ctx, dry)
+	var only []string
+	if job.SourceJobID != 0 {
+		if only, err = w.q.ListJobItemIDs(ctx, job.SourceJobID); err != nil {
+			return true, errors.Join(err, w.q.FinishJob(context.WithoutCancel(ctx), store.FinishJobParams{
+				State: StateFailed, Error: err.Error(), FinishedAt: w.now().Unix(), ID: job.ID,
+			}))
+		}
+		only = append([]string{}, only...) // not nil, even for an empty scan
+	}
+	w.log.Info("job started", "job", job.ID, "dry_run", dry, "trigger", job.Trigger, "source", job.SourceJobID)
+	res, runErr := w.pass.Run(ctx, dry, only)
 
 	ctx = context.WithoutCancel(ctx) // record the outcome even on shutdown
 	var errs []error
@@ -226,7 +273,7 @@ func (w *Worker) EnqueueIfDue(ctx context.Context) (bool, error) {
 	if w.now().Sub(base) < every {
 		return false, nil
 	}
-	_, err = w.Enqueue(ctx, false, Scheduled)
+	_, err = w.Enqueue(ctx, false, Scheduled, 0)
 
 	return err == nil, err
 }

@@ -114,9 +114,17 @@ func New(w Watched, tv TV, movies Movies, q *store.Queries, s Settings, log *slo
 }
 
 // Run does one pass. In a dry run it only reads from Jellyfin, Sonarr and
-// Radarr, and reports the files it would search.
-func (r *Runner) Run(ctx context.Context, dry bool) (Result, error) {
+// Radarr, and reports the files it would search. When only is not nil, the
+// pass looks at those Jellyfin items alone; each is checked again, so an item
+// that is no longer watched or large is skipped.
+func (r *Runner) Run(ctx context.Context, dry bool, only []string) (Result, error) {
 	p := &pass{Runner: r, dry: dry}
+	if only != nil {
+		p.only = map[string]bool{}
+		for _, id := range only {
+			p.only[id] = true
+		}
+	}
 	err := errors.Join(r.reconcile(ctx), r.restoreFlips(ctx), p.discover(ctx))
 
 	return Result{Found: p.found}, err
@@ -132,6 +140,7 @@ func (r *Runner) Check(ctx context.Context) error {
 type pass struct {
 	*Runner
 	dry   bool
+	only  map[string]bool // nil: every watched item
 	found []Found
 }
 
@@ -301,6 +310,9 @@ func (r *pass) discover(ctx context.Context) error {
 	bySeries := map[int][]jellyfin.Item{}
 	var order []int
 	for _, it := range watched {
+		if r.only != nil && !r.only[it.ID] {
+			continue
+		}
 		due, known, err := r.due(ctx, it.ID)
 		if err != nil || !due {
 			errs = append(errs, err)

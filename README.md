@@ -12,21 +12,24 @@ daisyUI) and an SQLite database.
 
 ## How it works
 
-jellyseen runs **jobs**. A job is one pass:
+jellyseen works in two steps, each a **job**:
 
-1. read the movies and episodes that the Jellyfin user `JELLYFIN_USER` has
-   marked as played;
-2. find the ones whose file is larger than `MOVIE_MIN_GB` or `EPISODE_MIN_GB`;
-3. start a search on the compact profile for each of them, or, in a **dry
-   run**, only list them.
+1. **Scan.** Read the movies and episodes that the Jellyfin user
+   `JELLYFIN_USER` has marked as played, and list the ones whose file is
+   larger than `MOVIE_MIN_GB` or `EPISODE_MIN_GB`. A scan changes nothing.
+2. **Search and replace.** From the scan's page, one click queues a job that
+   searches a compact release for each file the scan found. Each file is
+   checked again first, so a file that is no longer watched or large is
+   skipped. A scan can be applied once.
 
 Jobs wait in a queue in the database and run one at a time, in the order they
-were queued. You queue a job from the dashboard and choose dry run or real for
-each one. A schedule also queues a real job every 6 hours; change the interval
-on the dashboard, or set it to 0 to turn the schedule off. The first scheduled
-job comes one interval after jellyseen starts, so you have time for a dry run
-first. Each job has a page that lists the files it found and what happened to
-them since.
+were queued. Each job has a page that lists the files it found and what
+happened to them since.
+
+A schedule also queues a job every 6 hours that scans and replaces in one go.
+Change the interval on the dashboard, or set it to 0 to turn the schedule off.
+The first scheduled job comes one interval after jellyseen starts, so you have
+time to scan and review first.
 
 Radarr and Sonarr then download the compact release and replace the large file
 as a normal quality upgrade. The compact profile must rank the qualities you

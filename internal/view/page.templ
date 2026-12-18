@@ -56,21 +56,17 @@ templ Main(d Dashboard) {
 	<div class="grid gap-4 sm:grid-cols-2">
 		<form class="card bg-base-100 shadow" hx-post="/jobs" hx-target="#main">
 			<div class="card-body gap-3">
-				<h2 class="card-title text-base">Queue a job</h2>
-				<p class="text-sm opacity-70">A job finds the watched files over the size limit and searches a compact release for each. A dry run only lists them.</p>
-				<label class="label cursor-pointer gap-2">
-					<input type="checkbox" name="dry_run" class="checkbox checkbox-sm checkbox-info" checked/>
-					Dry run
-				</label>
+				<h2 class="card-title text-base">Queue a scan</h2>
+				<p class="text-sm opacity-70">A scan lists the watched files over the size limit and changes nothing. Open the scan when it finishes to search and replace what it found.</p>
 				<div class="card-actions justify-end">
-					<button class="btn btn-primary btn-sm">Queue job</button>
+					<button class="btn btn-primary btn-sm">Queue scan</button>
 				</div>
 			</div>
 		</form>
 		<form class="card bg-base-100 shadow" hx-post="/schedule" hx-target="#main">
 			<div class="card-body gap-3">
 				<h2 class="card-title text-base">Schedule</h2>
-				<p class="text-sm opacity-70">Queue a real job every few hours. 0 turns the schedule off.</p>
+				<p class="text-sm opacity-70">Scan and replace every few hours, in one job. 0 turns the schedule off.</p>
 				<label class="input input-sm w-40">
 					<input type="number" name="interval_hours" min="0" step="0.5" value={ Hours(d.Interval) } required/>
 					<span class="label">hours</span>
@@ -118,14 +114,7 @@ templ Live(d Dashboard) {
 							<tr class="hover:bg-base-200">
 								<td><a class="link" href={ templ.SafeURL("/jobs/" + strconv.FormatInt(j.ID, 10)) }>{ count(j.ID) }</a></td>
 								<td class="whitespace-nowrap">
-									if j.DryRun == 1 {
-										<span class="badge badge-sm badge-info badge-outline">Dry run</span>
-									} else {
-										<span class="badge badge-sm badge-primary badge-outline">Real</span>
-									}
-									if j.Trigger == "schedule" {
-										<span class="text-xs opacity-60 ml-1">scheduled</span>
-									}
+									@mode(j)
 								</td>
 								<td>
 									<span class={ "badge badge-sm", badges[j.State] }>{ jobLabel(j.State) }</span>
@@ -182,16 +171,29 @@ templ Live(d Dashboard) {
 	</div>
 }
 
-templ JobPage(j store.Job, items []store.ListJobItemsRow) {
+// mode names what a job does: a scan, the search for a scan's files, or a
+// scheduled scan and search.
+templ mode(j store.Job) {
+	switch {
+		case j.DryRun == 1:
+			<span class="badge badge-sm badge-info badge-outline">Scan</span>
+		case j.SourceJobID != 0:
+			<span class="badge badge-sm badge-primary badge-outline">Replace</span>
+			<a class="text-xs opacity-60 ml-1 link" href={ templ.SafeURL("/jobs/" + strconv.FormatInt(j.SourceJobID, 10)) }>from #{ count(j.SourceJobID) }</a>
+		default:
+			<span class="badge badge-sm badge-primary badge-outline">Scan and replace</span>
+	}
+	if j.Trigger == "schedule" {
+		<span class="text-xs opacity-60 ml-1">scheduled</span>
+	}
+}
+
+templ JobPage(j store.Job, items []store.ListJobItemsRow, appliedBy int64) {
 	@layout() {
 		<div class="flex flex-wrap items-center gap-3">
 			<a href="/" class="btn btn-ghost btn-sm">Back</a>
 			<h1 class="text-xl font-semibold">Job { count(j.ID) }</h1>
-			if j.DryRun == 1 {
-				<span class="badge badge-info badge-outline">Dry run</span>
-			} else {
-				<span class="badge badge-primary badge-outline">Real</span>
-			}
+			@mode(j)
 			<span class={ "badge", badges[j.State] }>{ jobLabel(j.State) }</span>
 			<span class="text-sm opacity-60">
 				{ j.Trigger }, queued { Ago(j.CreatedAt) }
@@ -202,6 +204,22 @@ templ JobPage(j store.Job, items []store.ListJobItemsRow) {
 		</div>
 		if j.Error != "" {
 			<div role="alert" class="alert alert-error alert-soft"><span>{ j.Error }</span></div>
+		}
+		if j.DryRun == 1 {
+			if appliedBy != 0 {
+				<div role="alert" class="alert alert-soft">
+					<span>Applied in job <a class="link" href={ templ.SafeURL("/jobs/" + strconv.FormatInt(appliedBy, 10)) }>#{ count(appliedBy) }</a>.</span>
+				</div>
+			} else if j.State == "done" && len(items) > 0 {
+				<div class="card bg-base-100 shadow">
+					<div class="card-body flex-row flex-wrap items-center justify-between gap-3">
+						<p class="text-sm">This scan found { count(int64(len(items))) } files, { GB(total(items)) } in all. Searching moves each to the compact profile and lets Radarr and Sonarr replace the file. Each file is checked again first.</p>
+						<button class="btn btn-primary btn-sm" hx-post={ "/jobs/" + strconv.FormatInt(j.ID, 10) + "/apply" } hx-disabled-elt="this">
+							Search and replace { count(int64(len(items))) } { plural(len(items), "file", "files") }
+						</button>
+					</div>
+				</div>
+			}
 		}
 		<div class="overflow-x-auto rounded-box bg-base-100 shadow">
 			<table class="table table-sm table-zebra">

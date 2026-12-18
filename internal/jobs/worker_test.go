@@ -16,13 +16,15 @@ import (
 
 type fakePass struct {
 	runs   []bool // dry flag of each run
+	only   [][]string
 	checks int
 	found  []compact.Found
 	err    error
 }
 
-func (f *fakePass) Run(_ context.Context, dry bool) (compact.Result, error) {
+func (f *fakePass) Run(_ context.Context, dry bool, only []string) (compact.Result, error) {
 	f.runs = append(f.runs, dry)
+	f.only = append(f.only, only)
 
 	return compact.Result{Found: f.found}, f.err
 }
@@ -71,8 +73,8 @@ func TestJobsRunInOrderWithTheirDryFlag(t *testing.T) {
 	h.pass.found = []compact.Found{{JellyfinID: "m1", Kind: "movie", Title: "Arrival", Size: 20e9, Action: compact.ActionCandidate}}
 	ctx := t.Context()
 
-	dry, _ := h.w.Enqueue(ctx, true, Manual)
-	real, _ := h.w.Enqueue(ctx, false, Manual)
+	dry, _ := h.w.Enqueue(ctx, true, Manual, 0)
+	real, _ := h.w.Enqueue(ctx, false, Manual, 0)
 
 	for range 2 {
 		if ran, err := h.w.RunNext(ctx); err != nil || !ran {
@@ -103,7 +105,7 @@ func TestSearchedCountsOnlySearches(t *testing.T) {
 		{JellyfinID: "a", Kind: "movie", Title: "A", Size: 1, Action: compact.ActionSearching},
 		{JellyfinID: "b", Kind: "movie", Title: "B", Size: 1, Action: compact.ActionSearching},
 	}
-	id, _ := h.w.Enqueue(t.Context(), false, Manual)
+	id, _ := h.w.Enqueue(t.Context(), false, Manual, 0)
 	if _, err := h.w.RunNext(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +119,7 @@ func TestFailedPassKeepsItsFindings(t *testing.T) {
 	h.pass.found = []compact.Found{{JellyfinID: "m1", Kind: "movie", Title: "Arrival", Size: 1, Action: compact.ActionSearching}}
 	h.pass.err = errors.New("sonarr: 500")
 
-	id, _ := h.w.Enqueue(t.Context(), false, Manual)
+	id, _ := h.w.Enqueue(t.Context(), false, Manual, 0)
 	if _, err := h.w.RunNext(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +135,7 @@ func TestLockBlocksJobsAndChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	id, _ := h.w.Enqueue(ctx, false, Manual)
+	id, _ := h.w.Enqueue(ctx, false, Manual, 0)
 	if ran, err := h.w.RunNext(ctx); err != nil || ran {
 		t.Fatalf("ran while locked: %v, %v", ran, err)
 	}
@@ -162,7 +164,7 @@ func TestLockBlocksJobsAndChecks(t *testing.T) {
 func TestRecover(t *testing.T) {
 	h := newHarness(t)
 	ctx := t.Context()
-	id, _ := h.w.Enqueue(ctx, false, Manual)
+	id, _ := h.w.Enqueue(ctx, false, Manual, 0)
 	if _, err := h.q.ClaimNextJob(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -233,5 +235,54 @@ func TestSchedule(t *testing.T) {
 	h.clock = h.clock.Add(100 * time.Hour)
 	if due, _ := h.w.EnqueueIfDue(ctx); due {
 		t.Fatal("scheduled with the schedule off")
+	}
+}
+
+func TestApplySearchesOnlyTheScannedFiles(t *testing.T) {
+	h := newHarness(t)
+	ctx := t.Context()
+	h.pass.found = []compact.Found{
+		{JellyfinID: "m1", Kind: "movie", Title: "Arrival", Size: 20e9, Action: compact.ActionCandidate},
+		{JellyfinID: "e1", Kind: "episode", Title: "Pilot", Size: 5e9, Action: compact.ActionCandidate},
+	}
+	scan, _ := h.w.Enqueue(ctx, true, Manual, 0)
+	if _, err := h.w.RunNext(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	apply, err := h.w.Apply(ctx, scan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.w.Apply(ctx, scan); !errors.Is(err, ErrApplied) {
+		t.Fatalf("second apply err = %v", err)
+	}
+	if _, err := h.w.RunNext(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	only := h.pass.only[1]
+	slices.Sort(only)
+	if h.pass.runs[1] || !slices.Equal(only, []string{"e1", "m1"}) {
+		t.Fatalf("apply ran dry=%v only=%v", h.pass.runs[1], only)
+	}
+	if j := h.job(t, apply); j.SourceJobID != scan || j.DryRun != 0 {
+		t.Fatalf("apply job = %+v", j)
+	}
+	if got, err := h.w.AppliedBy(ctx, scan); err != nil || got != apply {
+		t.Fatalf("applied by = %d, %v", got, err)
+	}
+}
+
+func TestApplyNeedsAFinishedScan(t *testing.T) {
+	h := newHarness(t)
+	ctx := t.Context()
+	real, _ := h.w.Enqueue(ctx, false, Manual, 0)
+	queuedScan, _ := h.w.Enqueue(ctx, true, Manual, 0)
+
+	for _, id := range []int64{real, queuedScan, 999} {
+		if _, err := h.w.Apply(ctx, id); !errors.Is(err, ErrNotApplicable) {
+			t.Errorf("job %d: err = %v", id, err)
+		}
 	}
 }

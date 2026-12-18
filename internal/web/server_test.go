@@ -2,6 +2,8 @@ package web
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/indiependente/jellyseen/internal/jobs"
 	"github.com/indiependente/jellyseen/internal/store"
 )
 
@@ -19,13 +22,30 @@ type fakeJobs struct {
 	interval time.Duration
 }
 
-func (f *fakeJobs) Enqueue(ctx context.Context, dry bool, trigger string) (int64, error) {
+func (f *fakeJobs) Enqueue(ctx context.Context, dry bool, trigger string, source int64) (int64, error) {
 	var d int64
 	if dry {
 		d = 1
 	}
 
-	return f.q.EnqueueJob(ctx, store.EnqueueJobParams{DryRun: d, Trigger: trigger, CreatedAt: 1})
+	return f.q.EnqueueJob(ctx, store.EnqueueJobParams{DryRun: d, Trigger: trigger, SourceJobID: source, CreatedAt: 1})
+}
+
+func (f *fakeJobs) Apply(ctx context.Context, scan int64) (int64, error) {
+	if id, _ := f.AppliedBy(ctx, scan); id != 0 {
+		return 0, jobs.ErrApplied
+	}
+
+	return f.Enqueue(ctx, false, "manual", scan)
+}
+
+func (f *fakeJobs) AppliedBy(ctx context.Context, scan int64) (int64, error) {
+	id, err := f.q.ApplyJobFor(ctx, scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+
+	return id, err
 }
 
 func (f *fakeJobs) Interval(context.Context) (time.Duration, error) { return f.interval, nil }
@@ -67,30 +87,59 @@ func TestDashboard(t *testing.T) {
 	rec := do(t, h, http.MethodGet, "/", nil, false)
 
 	body := rec.Body.String()
-	for _, want := range []string{"Queue a job", "Dry run", `value="6"`, "No jobs yet"} {
+	for _, want := range []string{"Queue a scan", `value="6"`, "No jobs yet"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("dashboard lacks %q", want)
 		}
 	}
 }
 
-func TestQueueJob(t *testing.T) {
+func TestQueueScan(t *testing.T) {
 	h, q, _ := newTestServer(t)
 
-	if rec := do(t, h, http.MethodPost, "/jobs", url.Values{"dry_run": {"on"}}, false); rec.Code != http.StatusForbidden {
+	if rec := do(t, h, http.MethodPost, "/jobs", nil, false); rec.Code != http.StatusForbidden {
 		t.Fatalf("plain POST: code %d", rec.Code)
 	}
 
-	rec := do(t, h, http.MethodPost, "/jobs", url.Values{"dry_run": {"on"}}, true)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Queued dry-run job #1") {
+	// A queued job is always a scan, whatever the form sends.
+	rec := do(t, h, http.MethodPost, "/jobs", url.Values{"dry_run": {"off"}}, true)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Queued scan #1") {
 		t.Fatalf("code %d, body %s", rec.Code, rec.Body.String())
 	}
-	// An unchecked box sends nothing: a real job.
-	do(t, h, http.MethodPost, "/jobs", nil, true)
-
 	jobs, _ := q.ListJobs(t.Context(), 10)
-	if len(jobs) != 2 || jobs[1].DryRun != 1 || jobs[0].DryRun != 0 || jobs[0].Trigger != "manual" {
+	if len(jobs) != 1 || jobs[0].DryRun != 1 || jobs[0].Trigger != "manual" {
 		t.Fatalf("jobs = %+v", jobs)
+	}
+}
+
+func TestApplyScan(t *testing.T) {
+	h, q, _ := newTestServer(t)
+	ctx := t.Context()
+	scan, _ := q.EnqueueJob(ctx, store.EnqueueJobParams{DryRun: 1, Trigger: "manual", CreatedAt: 1})
+	if err := q.FinishJob(ctx, store.FinishJobParams{State: "done", Found: 1, FinishedAt: 2, ID: scan}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.AddJobItem(ctx, store.AddJobItemParams{JobID: scan, JellyfinID: "m1", Kind: "movie", Title: "Arrival", OldSize: 20e9, Action: "candidate"}); err != nil {
+		t.Fatal(err)
+	}
+	page := "/jobs/" + strconv.FormatInt(scan, 10)
+
+	if body := do(t, h, http.MethodGet, page, nil, false).Body.String(); !strings.Contains(body, "Search and replace 1 file") {
+		t.Fatalf("no apply button: %s", body)
+	}
+	if rec := do(t, h, http.MethodPost, page+"/apply", nil, false); rec.Code != http.StatusForbidden {
+		t.Fatalf("plain POST: code %d", rec.Code)
+	}
+
+	rec := do(t, h, http.MethodPost, page+"/apply", nil, true)
+	if rec.Code != http.StatusOK || rec.Header().Get("HX-Redirect") != "/jobs/2" {
+		t.Fatalf("code %d, redirect %q", rec.Code, rec.Header().Get("HX-Redirect"))
+	}
+	if body := do(t, h, http.MethodGet, page, nil, false).Body.String(); !strings.Contains(body, "Applied in job") || strings.Contains(body, "Search and replace") {
+		t.Fatalf("page after apply: %s", body)
+	}
+	if rec := do(t, h, http.MethodPost, page+"/apply", nil, true); rec.Code != http.StatusConflict {
+		t.Fatalf("second apply: code %d", rec.Code)
 	}
 }
 

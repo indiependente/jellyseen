@@ -1,5 +1,11 @@
 -- name: EnqueueJob :one
-INSERT INTO jobs (dry_run, trigger, created_at) VALUES (?, ?, ?) RETURNING id;
+INSERT INTO jobs (dry_run, trigger, source_job_id, created_at) VALUES (?, ?, ?, ?) RETURNING id;
+
+-- name: ApplyJobFor :one
+SELECT id FROM jobs WHERE source_job_id = ? ORDER BY id LIMIT 1;
+
+-- name: ListJobItemIDs :many
+SELECT jellyfin_id FROM job_items WHERE job_id = ?;
 
 -- name: ClaimNextJob :one
 UPDATE jobs SET state = 'running', started_at = ?
