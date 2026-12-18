@@ -63,7 +63,7 @@ func (c *Configured) runner(ctx context.Context) (*Runner, error) {
 		return nil, err
 	}
 
-	return build(ctx, v, c.q, c.hc, c.log)
+	return build(v, c.q, c.hc, c.log)
 }
 
 // LibraryTitle is a Radarr movie or a Sonarr series, for the library page.
@@ -82,10 +82,20 @@ type Services struct {
 func NewServices(hc *http.Client) Services { return Services{hc: hc} }
 
 // Verify reports whether Jellyfin, Sonarr and Radarr accept the settings: the
-// two quality profiles and each selected user must exist.
+// three must answer, and each selected quality profile and user must exist.
 func (s Services) Verify(ctx context.Context, v settings.Values) error {
-	if _, _, _, _, err := apps(ctx, v, s.hc); err != nil {
+	tv, movies, err := s.Profiles(ctx, v)
+	if err != nil {
 		return err
+	}
+	for _, c := range []struct {
+		app      string
+		id       int
+		profiles []arr.Profile
+	}{{"sonarr", v.SonarrProfileID, tv}, {"radarr", v.RadarrProfileID, movies}} {
+		if c.id != 0 && !slices.ContainsFunc(c.profiles, func(p arr.Profile) bool { return p.ID == c.id }) {
+			return fmt.Errorf("%s: quality profile %d not found", c.app, c.id)
+		}
 	}
 	users, err := s.Users(ctx, v)
 	if err != nil {
@@ -98,6 +108,19 @@ func (s Services) Verify(ctx context.Context, v settings.Values) error {
 	}
 
 	return nil
+}
+
+// Profiles returns the quality profiles of Sonarr (for TV shows) and of
+// Radarr (for movies).
+func (s Services) Profiles(ctx context.Context, v settings.Values) (tv, movies []arr.Profile, err error) {
+	if tv, err = arr.New(v.SonarrURL, v.SonarrKey, s.hc).Profiles(ctx); err != nil {
+		return nil, nil, fmt.Errorf("sonarr: %w", err)
+	}
+	if movies, err = arr.New(v.RadarrURL, v.RadarrKey, s.hc).Profiles(ctx); err != nil {
+		return nil, nil, fmt.Errorf("radarr: %w", err)
+	}
+
+	return tv, movies, nil
 }
 
 // Users returns the Jellyfin users.
@@ -127,37 +150,18 @@ func (s Services) Titles(ctx context.Context, v settings.Values) ([]LibraryTitle
 	return titles, nil
 }
 
-// apps returns the Sonarr and Radarr clients with the ids of the two compact
-// quality profiles.
-func apps(ctx context.Context, v settings.Values, hc *http.Client) (sonarr, radarr *arr.Client, tvProfile, movieProfile int, err error) {
-	sonarr = arr.New(v.SonarrURL, v.SonarrKey, hc)
-	radarr = arr.New(v.RadarrURL, v.RadarrKey, hc)
-	if tvProfile, err = sonarr.ProfileID(ctx, v.SonarrProfile); err != nil {
-		return nil, nil, 0, 0, fmt.Errorf("sonarr: %w", err)
-	}
-	if movieProfile, err = radarr.ProfileID(ctx, v.RadarrProfile); err != nil {
-		return nil, nil, 0, 0, fmt.Errorf("radarr: %w", err)
-	}
-
-	return sonarr, radarr, tvProfile, movieProfile, nil
-}
-
-func build(ctx context.Context, v settings.Values, q *store.Queries, hc *http.Client, log *slog.Logger) (*Runner, error) {
+func build(v settings.Values, q *store.Queries, hc *http.Client, log *slog.Logger) (*Runner, error) {
 	if !v.Configured() {
 		return nil, settings.ErrNotConfigured
-	}
-	sonarr, radarr, tvProfile, movieProfile, err := apps(ctx, v, hc)
-	if err != nil {
-		return nil, err
 	}
 
 	return New(
 		jellyfin.New(v.JellyfinURL, v.JellyfinKey, hc),
-		sonarr, radarr, q,
+		arr.New(v.SonarrURL, v.SonarrKey, hc), arr.New(v.RadarrURL, v.RadarrKey, hc), q,
 		Settings{
 			Users:           v.JellyfinUsers,
-			TVProfileID:     tvProfile,
-			MovieProfileID:  movieProfile,
+			TVProfileID:     v.SonarrProfileID,
+			MovieProfileID:  v.RadarrProfileID,
 			EpisodeMinBytes: int64(v.EpisodeMinGB * 1e9),
 			MovieMinBytes:   int64(v.MovieMinGB * 1e9),
 			Timeout:         v.SearchTimeout,

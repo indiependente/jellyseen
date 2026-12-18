@@ -11,6 +11,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/indiependente/jellyseen/internal/arr"
 	"github.com/indiependente/jellyseen/internal/settings"
 	"github.com/indiependente/jellyseen/internal/store"
 )
@@ -48,8 +49,8 @@ func configuredSettings(t *testing.T) (settings.Values, *[]string) {
 
 	v := settings.Defaults()
 	v.JellyfinURL, v.JellyfinKey, v.JellyfinUsers = jf.URL, "k", []string{"u1"}
-	v.SonarrURL, v.SonarrKey = arrApp.URL, "k"
-	v.RadarrURL, v.RadarrKey = arrApp.URL, "k"
+	v.SonarrURL, v.SonarrKey, v.SonarrProfileID = arrApp.URL, "k", 7
+	v.RadarrURL, v.RadarrKey, v.RadarrProfileID = arrApp.URL, "k", 7
 
 	return v, methods
 }
@@ -93,12 +94,12 @@ func TestConfiguredUsesSavedSettings(t *testing.T) {
 		}
 	}
 
-	v.SonarrProfile = "Missing"
+	v.SonarrProfileID = 0
 	if err := settings.Save(t.Context(), q, v); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Run(t.Context(), true, nil); err == nil {
-		t.Fatal("the next run must use the new settings and fail on the missing profile")
+	if _, err := c.Run(t.Context(), true, nil); !errors.Is(err, settings.ErrNotConfigured) {
+		t.Fatalf("the next run must use the new settings, got %v", err)
 	}
 }
 
@@ -126,11 +127,21 @@ func TestServices(t *testing.T) {
 		t.Fatalf("titles = %+v", titles)
 	}
 
-	// The connections can be checked before a user is selected.
-	v.JellyfinUsers = nil
-	if err := svc.Verify(t.Context(), v); err != nil {
-		t.Fatalf("no user yet: %v", err)
+	tv, movies, err := svc.Profiles(t.Context(), v)
+	if err != nil || len(tv) != 1 || len(movies) != 1 || tv[0] != (arr.Profile{ID: 7, Name: "Compact 1080p"}) {
+		t.Fatalf("profiles = %+v, %+v, %v", tv, movies, err)
 	}
+
+	// The connections can be checked before a user or a profile is selected.
+	v.JellyfinUsers, v.SonarrProfileID, v.RadarrProfileID = nil, 0, 0
+	if err := svc.Verify(t.Context(), v); err != nil {
+		t.Fatalf("no selection yet: %v", err)
+	}
+	v.RadarrProfileID = 99
+	if err := svc.Verify(t.Context(), v); err == nil {
+		t.Fatal("want an error for a profile that Radarr does not have")
+	}
+	v.RadarrProfileID = 7
 	v.JellyfinUsers = []string{"gone"}
 	if err := svc.Verify(t.Context(), v); err == nil {
 		t.Fatal("want an error for a user that Jellyfin does not have")

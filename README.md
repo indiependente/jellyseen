@@ -79,7 +79,9 @@ person watched it.
 
 Open the dashboard and select **Settings**. On the first launch the dashboard
 opens the settings page for you: save the connections first, then select the
-Jellyfin users from the list that the page shows. jellyseen checks each
+Jellyfin users and the two compact quality profiles from the lists that the
+page shows. Movies and TV shows each have their own profile, and jellyseen
+stores the ID of each, so a profile that you rename stays selected. jellyseen checks each
 connection before it saves, and the next job uses the saved settings: no
 restart is necessary.
 
@@ -89,7 +91,8 @@ restart is necessary.
 | Jellyfin users | none | The default users: a file counts as watched when each of them watched it |
 | Sonarr URL and API key | none | Sonarr base URL and API key |
 | Radarr URL and API key | none | Radarr base URL and API key |
-| Compact quality profile (Sonarr, Radarr) | `Compact 1080p` | Name of the compact quality profile in each app |
+| Compact quality profile for TV shows | none | A quality profile of Sonarr, from the list that the page shows |
+| Compact quality profile for movies | none | A quality profile of Radarr, from the list that the page shows |
 | Replace episodes at or above | 3 GB | Episodes at or above this size are replaced |
 | Replace movies at or above | 10 GB | Movies at or above this size are replaced |
 | Give up on a search after | 24 hours | The search timeout |

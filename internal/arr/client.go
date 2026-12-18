@@ -62,22 +62,17 @@ type Queue struct {
 	Movies   map[int]bool
 }
 
-// ProfileID returns the id of the quality profile with the given name.
-func (c *Client) ProfileID(ctx context.Context, name string) (int, error) {
-	var profiles []struct {
-		ID   int    `json:"id"`
-		Name string `json:"name"`
-	}
-	if err := c.do(ctx, http.MethodGet, "/api/v3/qualityprofile", nil, &profiles); err != nil {
-		return 0, err
-	}
-	for _, p := range profiles {
-		if strings.EqualFold(p.Name, name) {
-			return p.ID, nil
-		}
-	}
+// Profile is a quality profile.
+type Profile struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
 
-	return 0, fmt.Errorf("quality profile %q not found", name)
+// Profiles returns the quality profiles of the app.
+func (c *Client) Profiles(ctx context.Context) ([]Profile, error) {
+	var out []Profile
+
+	return out, c.do(ctx, http.MethodGet, "/api/v3/qualityprofile", nil, &out)
 }
 
 // Series returns every Sonarr series.

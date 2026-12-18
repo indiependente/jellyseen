@@ -27,13 +27,13 @@ type Values struct {
 	// watched when each user of its title watched it.
 	JellyfinUsers []string
 
-	SonarrURL     string
-	SonarrKey     string
-	SonarrProfile string // name of the compact quality profile
+	SonarrURL       string
+	SonarrKey       string
+	SonarrProfileID int // id of the compact quality profile for TV shows
 
-	RadarrURL     string
-	RadarrKey     string
-	RadarrProfile string
+	RadarrURL       string
+	RadarrKey       string
+	RadarrProfileID int // id of the compact quality profile for movies
 
 	EpisodeMinGB  float64
 	MovieMinGB    float64
@@ -41,12 +41,10 @@ type Values struct {
 	RetryAfter    time.Duration // search again for an item that had no release
 }
 
-// Defaults returns the settings of a first launch. The URLs, the keys and the
-// users are empty.
+// Defaults returns the settings of a first launch. The URLs, the keys, the
+// users and the quality profiles are empty.
 func Defaults() Values {
 	return Values{
-		SonarrProfile: "Compact 1080p",
-		RadarrProfile: "Compact 1080p",
 		EpisodeMinGB:  3,
 		MovieMinGB:    10,
 		SearchTimeout: 24 * time.Hour,
@@ -82,12 +80,15 @@ func Save(ctx context.Context, q *store.Queries, v Values) error {
 }
 
 // Configured reports whether the settings are complete enough to run a job:
-// they are valid and a minimum of one default user is selected.
-func (v Values) Configured() bool { return v.Validate() == nil && len(v.JellyfinUsers) > 0 }
+// they are valid, a minimum of one default user is selected, and the two
+// quality profiles are selected.
+func (v Values) Configured() bool {
+	return v.Validate() == nil && len(v.JellyfinUsers) > 0 && v.SonarrProfileID != 0 && v.RadarrProfileID != 0
+}
 
 // Validate returns what is missing or wrong, without a call to the services.
-// The users can be empty: the list of users comes from Jellyfin, so the
-// connection is saved first.
+// The users and the quality profiles can be empty: their lists come from the
+// services, so the connections are saved first.
 func (v Values) Validate() error {
 	var errs []error
 	for _, f := range []struct{ name, value string }{
@@ -99,7 +100,6 @@ func (v Values) Validate() error {
 	}
 	for _, f := range []struct{ name, value string }{
 		{"Jellyfin API key", v.JellyfinKey}, {"Sonarr API key", v.SonarrKey}, {"Radarr API key", v.RadarrKey},
-		{"Sonarr profile", v.SonarrProfile}, {"Radarr profile", v.RadarrProfile},
 	} {
 		if f.value == "" {
 			errs = append(errs, fmt.Errorf("the %s is missing", f.name))

@@ -16,6 +16,7 @@ import (
 	"github.com/a-h/templ"
 
 	"github.com/indiependente/jellyseen/assets"
+	"github.com/indiependente/jellyseen/internal/arr"
 	"github.com/indiependente/jellyseen/internal/compact"
 	"github.com/indiependente/jellyseen/internal/jellyfin"
 	"github.com/indiependente/jellyseen/internal/jobs"
@@ -39,6 +40,8 @@ type Services interface {
 	// Verify reports whether the three services accept the settings.
 	Verify(ctx context.Context, v settings.Values) error
 	Users(ctx context.Context, v settings.Values) ([]jellyfin.User, error)
+	// Profiles returns the quality profiles of Sonarr and of Radarr.
+	Profiles(ctx context.Context, v settings.Values) (tv, movies []arr.Profile, err error)
 	Titles(ctx context.Context, v settings.Values) ([]compact.LibraryTitle, error)
 }
 
@@ -278,8 +281,8 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 	s.renderSettings(w, r, view.SettingsPage, view.Settings{Values: v})
 }
 
-// renderSettings adds the Jellyfin users to the page when the connection to
-// Jellyfin is known.
+// renderSettings adds the Jellyfin users and the quality profiles to the page
+// when the connections are known.
 func (s *server) renderSettings(w http.ResponseWriter, r *http.Request, comp func(view.Settings) templ.Component, d view.Settings) {
 	if d.Values.JellyfinURL != "" && d.Values.JellyfinKey != "" {
 		users, err := s.svc.Users(r.Context(), d.Values)
@@ -288,6 +291,13 @@ func (s *server) renderSettings(w http.ResponseWriter, r *http.Request, comp fun
 			d.UsersError = "Jellyfin did not return its users: " + err.Error()
 		}
 		d.Users = users
+	}
+	if d.Values.SonarrURL != "" && d.Values.SonarrKey != "" && d.Values.RadarrURL != "" && d.Values.RadarrKey != "" {
+		var err error
+		if d.TVProfiles, d.MovieProfiles, err = s.svc.Profiles(r.Context(), d.Values); err != nil {
+			slog.Error("list the quality profiles", "err", err)
+			d.ProfilesError = "No list of quality profiles: " + err.Error()
+		}
 	}
 	if err := comp(d).Render(r.Context(), w); err != nil {
 		slog.Error("render", "err", err)
@@ -326,7 +336,7 @@ func (s *server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := "Saved. The next job uses these settings."
 	if !v.Configured() {
-		msg = "Saved. Now select the Jellyfin users whose watched items count, and save again."
+		msg = "Saved. Now select the Jellyfin users whose watched items count and the two compact quality profiles, and save again."
 	}
 	s.renderSettings(w, r, view.SettingsForm, view.Settings{Values: v, Message: msg})
 }
@@ -349,23 +359,35 @@ func parseSettings(r *http.Request, old settings.Values) (settings.Values, error
 
 		return n
 	}
+	// A profile comes from a list, and no selection is 0.
+	profile := func(name, label string) int {
+		if text(name) == "" {
+			return 0
+		}
+		id, err := strconv.Atoi(text(name))
+		if err != nil || id < 0 {
+			errs = append(errs, fmt.Errorf("the %s must come from the list", label))
+		}
+
+		return id
+	}
 	hours := func(name, label string) time.Duration {
 		return time.Duration(number(name, label) * float64(time.Hour))
 	}
 	v := settings.Values{
-		JellyfinURL:   text("jellyfin_url"),
-		JellyfinKey:   secret("jellyfin_key", old.JellyfinKey),
-		JellyfinUsers: r.Form["jellyfin_user"],
-		SonarrURL:     text("sonarr_url"),
-		SonarrKey:     secret("sonarr_key", old.SonarrKey),
-		SonarrProfile: text("sonarr_profile"),
-		RadarrURL:     text("radarr_url"),
-		RadarrKey:     secret("radarr_key", old.RadarrKey),
-		RadarrProfile: text("radarr_profile"),
-		EpisodeMinGB:  number("episode_min_gb", "episode size limit"),
-		MovieMinGB:    number("movie_min_gb", "movie size limit"),
-		SearchTimeout: hours("search_timeout_hours", "search timeout"),
-		RetryAfter:    hours("retry_after_hours", "retry time"),
+		JellyfinURL:     text("jellyfin_url"),
+		JellyfinKey:     secret("jellyfin_key", old.JellyfinKey),
+		JellyfinUsers:   r.Form["jellyfin_user"],
+		SonarrURL:       text("sonarr_url"),
+		SonarrKey:       secret("sonarr_key", old.SonarrKey),
+		SonarrProfileID: profile("sonarr_profile", "Sonarr quality profile"),
+		RadarrURL:       text("radarr_url"),
+		RadarrKey:       secret("radarr_key", old.RadarrKey),
+		RadarrProfileID: profile("radarr_profile", "Radarr quality profile"),
+		EpisodeMinGB:    number("episode_min_gb", "episode size limit"),
+		MovieMinGB:      number("movie_min_gb", "movie size limit"),
+		SearchTimeout:   hours("search_timeout_hours", "search timeout"),
+		RetryAfter:      hours("retry_after_hours", "retry time"),
 	}
 
 	return v, errors.Join(errs...)
