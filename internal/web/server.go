@@ -393,7 +393,7 @@ func parseSettings(r *http.Request, old settings.Values) (settings.Values, error
 	return v, errors.Join(errs...)
 }
 
-// library lists the movies and the series, each with its Jellyfin users.
+// library shows the movies and the series, each with its Jellyfin users.
 func (s *server) library(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	v, err := settings.Load(ctx, s.q)
@@ -454,7 +454,6 @@ func (s *server) saveTitleUsers(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
-	if err := view.TitleStatus(len(users) > 0).Render(r.Context(), w); err != nil {
-		slog.Error("render", "err", err)
-	}
+	// The page updates the label of the dropdown by itself.
+	w.WriteHeader(http.StatusNoContent)
 }

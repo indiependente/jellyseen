@@ -31,12 +31,40 @@ type Series struct {
 	Title            string `json:"title"`
 	TvdbID           int    `json:"tvdbId"`
 	QualityProfileID int    `json:"qualityProfileId"`
+	Poster           Poster `json:"images"`
 }
 
 // MovieTitle names a Radarr movie.
 type MovieTitle struct {
 	Title  string `json:"title"`
 	TmdbID int    `json:"tmdbId"`
+	Poster Poster `json:"images"`
+}
+
+// Poster is the public URL of the poster of a movie or a series, or "" when
+// there is none. It is read from the "images" list of the app. The URL points
+// at TMDB or TheTVDB, so the browser needs no API key.
+type Poster string
+
+// UnmarshalJSON picks the poster from the images. A TMDB poster is asked in a
+// small size: the original is some megabytes.
+func (p *Poster) UnmarshalJSON(b []byte) error {
+	var images []struct {
+		CoverType string `json:"coverType"`
+		RemoteURL string `json:"remoteUrl"`
+	}
+	if err := json.Unmarshal(b, &images); err != nil {
+		return err
+	}
+	for _, i := range images {
+		if i.CoverType == "poster" {
+			*p = Poster(strings.Replace(i.RemoteURL, "image.tmdb.org/t/p/original/", "image.tmdb.org/t/p/w342/", 1))
+
+			break
+		}
+	}
+
+	return nil
 }
 
 // EpisodeInfo is a Sonarr episode.

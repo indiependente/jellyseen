@@ -69,7 +69,8 @@ func (c *Configured) runner(ctx context.Context) (*Runner, error) {
 // LibraryTitle is a Radarr movie or a Sonarr series, for the library page.
 type LibraryTitle struct {
 	settings.Title
-	Name string
+	Name   string
+	Poster string // public URL, or "" when the title has no poster
 }
 
 // Services reads from Jellyfin, Sonarr and Radarr for the settings page and
@@ -140,10 +141,10 @@ func (s Services) Titles(ctx context.Context, v settings.Values) ([]LibraryTitle
 	}
 	titles := make([]LibraryTitle, 0, len(movies)+len(series))
 	for _, m := range movies {
-		titles = append(titles, LibraryTitle{Kind: settings.KindMovie, ProviderID: m.TmdbID, Name: m.Title})
+		titles = append(titles, LibraryTitle{Kind: settings.KindMovie, ProviderID: m.TmdbID, Name: m.Title, Poster: string(m.Poster)})
 	}
 	for _, sr := range series {
-		titles = append(titles, LibraryTitle{Kind: settings.KindSeries, ProviderID: sr.TvdbID, Name: sr.Title})
+		titles = append(titles, LibraryTitle{Kind: settings.KindSeries, ProviderID: sr.TvdbID, Name: sr.Title, Poster: string(sr.Poster)})
 	}
 	slices.SortStableFunc(titles, func(a, b LibraryTitle) int { return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)) })
 

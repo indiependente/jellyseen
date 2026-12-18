@@ -1,4 +1,4 @@
-// Package assets embeds the compiled static files (app.css, htmx.min.js) so the
+// Package assets embeds the compiled static files (app.css, app.js, htmx.min.js) so the
 // binary is self-contained.
 package assets
 

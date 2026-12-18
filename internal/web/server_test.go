@@ -47,7 +47,7 @@ func (f *fakeServices) Profiles(context.Context, settings.Values) (tv, movies []
 
 func (f *fakeServices) Titles(context.Context, settings.Values) ([]compact.LibraryTitle, error) {
 	return []compact.LibraryTitle{
-		{Kind: settings.KindMovie, ProviderID: 329865, Name: "Arrival"},
+		{Kind: settings.KindMovie, ProviderID: 329865, Name: "Arrival", Poster: "https://image.tmdb.org/t/p/w342/arrival.jpg"},
 		{Kind: settings.KindSeries, ProviderID: 81189, Name: "Breaking Bad"},
 	}, nil
 }
@@ -349,7 +349,8 @@ func TestSettingsPageHidesKeys(t *testing.T) {
 	h, _, _ := newTestServer(t)
 
 	body := do(t, h, http.MethodGet, "/settings", nil, false).Body.String()
-	if !strings.Contains(body, `value="http://sonarr:8989"`) || !strings.Contains(body, `value="u1" checked`) {
+	// The users are a dropdown checklist, and its label names the selection.
+	if !strings.Contains(body, `value="http://sonarr:8989"`) || !strings.Contains(body, `value="u1" checked`) || !strings.Contains(body, `<span class="picker-label truncate">anna</span>`) {
 		t.Fatalf("page lacks the stored URL or user: %s", body)
 	}
 	if strings.Contains(body, "secret") {
@@ -429,10 +430,23 @@ func TestLibrary(t *testing.T) {
 	}
 
 	body := do(t, h, http.MethodGet, "/library", nil, false).Body.String()
-	for _, want := range []string{"Arrival", "Breaking Bad", `hx-post="/library/movie/329865"`, "Default users", "Own users", `value="u2" checked`} {
+	for _, want := range []string{
+		`data-kind="movie"`, `data-kind="series"`, // one section for each kind
+		`id="search"`, `data-set-view="grid"`, `data-set-view="list"`, `src="/static/app.js"`,
+		`data-name="arrival"`, `data-name="breaking bad"`,
+		`src="https://image.tmdb.org/t/p/w342/arrival.jpg"`,
+		`hx-post="/library/movie/329865"`,
+		"Default users",                  // the movie has no users of its own
+		`data-users="u2"`, ">bob</span>", // the series belongs to bob
+		`<template id="user-options">`, // the checklist that each dropdown copies
+	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("library lacks %q", want)
 		}
+	}
+	// The users are in the page one time, not one time for each title.
+	if n := strings.Count(body, `value="u1"`); n != 1 {
+		t.Errorf("the page has the checkbox of u1 %d times, want 1", n)
 	}
 
 	movie := "/library/movie/329865"
@@ -440,7 +454,7 @@ func TestLibrary(t *testing.T) {
 		t.Fatalf("plain POST: code %d", rec.Code)
 	}
 	rec := do(t, h, http.MethodPost, movie, url.Values{"user": {"u1", "u2"}}, true)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Own users") {
+	if rec.Code != http.StatusNoContent {
 		t.Fatalf("code %d, body %s", rec.Code, rec.Body.String())
 	}
 	own, _ := settings.TitleUsers(ctx, q)
@@ -449,9 +463,8 @@ func TestLibrary(t *testing.T) {
 	}
 
 	// No user selected: the title uses the default users again.
-	rec = do(t, h, http.MethodPost, "/library/series/81189", nil, true)
-	if !strings.Contains(rec.Body.String(), "Default users") {
-		t.Fatalf("body %s", rec.Body.String())
+	if rec = do(t, h, http.MethodPost, "/library/series/81189", nil, true); rec.Code != http.StatusNoContent {
+		t.Fatalf("code %d, body %s", rec.Code, rec.Body.String())
 	}
 	if own, _ = settings.TitleUsers(ctx, q); len(own) != 1 {
 		t.Fatalf("after the reset: %v", own)

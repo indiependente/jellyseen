@@ -39,7 +39,7 @@ func configuredSettings(t *testing.T) (settings.Values, *[]string) {
 	t.Helper()
 	arrApp, methods := fakeService(t, map[string]any{
 		"/api/v3/qualityprofile": []map[string]any{{"id": 7, "name": "Compact 1080p"}},
-		"/api/v3/movie":          []map[string]any{{"title": "the Matrix", "tmdbId": 603}, {"title": "Arrival", "tmdbId": 329865}},
+		"/api/v3/movie":          []map[string]any{{"title": "the Matrix", "tmdbId": 603}, {"title": "Arrival", "tmdbId": 329865, "images": []map[string]string{{"coverType": "poster", "remoteUrl": "https://image.tmdb.org/t/p/original/a.jpg"}}}},
 		"/api/v3/series":         []map[string]any{{"id": 7, "title": "Breaking Bad", "tvdbId": 81189}},
 	})
 	jf, _ := fakeService(t, map[string]any{
@@ -119,7 +119,7 @@ func TestServices(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []LibraryTitle{
-		{Kind: settings.KindMovie, ProviderID: 329865, Name: "Arrival"},
+		{Kind: settings.KindMovie, ProviderID: 329865, Name: "Arrival", Poster: "https://image.tmdb.org/t/p/w342/a.jpg"},
 		{Kind: settings.KindSeries, ProviderID: 81189, Name: "Breaking Bad"},
 		{Kind: settings.KindMovie, ProviderID: 603, Name: "the Matrix"},
 	}

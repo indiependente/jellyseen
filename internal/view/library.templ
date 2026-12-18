@@ -1,8 +1,10 @@
 package view
 
 import (
+	"cmp"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/indiependente/jellyseen/internal/compact"
 	"github.com/indiependente/jellyseen/internal/jellyfin"
@@ -18,53 +20,115 @@ type Library struct {
 	Own      map[settings.Title][]string
 }
 
+// kind returns the titles of one kind.
+func (l Library) kind(kind string) []compact.LibraryTitle {
+	var out []compact.LibraryTitle
+	for _, t := range l.Titles {
+		if t.Kind == kind {
+			out = append(out, t)
+		}
+	}
+
+	return out
+}
+
+// LibraryPage shows the movies and the series in two tabs, as a grid of
+// posters or as a list. app.js does the tabs, the search and the view.
 templ LibraryPage(l Library) {
 	@layout() {
-		<div class="space-y-1">
-			<h1 class="text-xl font-semibold">Library</h1>
-			<p class="text-sm opacity-70">
-				A file counts as watched when each user of its title watched it. Select users to give a title its own users.
-				A title with no user selected uses the default users: { userNames(l.Users, l.Defaults) }. A change is saved at once.
-			</p>
-		</div>
-		<div class="overflow-x-auto rounded-box bg-base-100 shadow">
-			<table class="table table-sm table-zebra">
-				<thead>
-					<tr><th>Title</th><th>Kind</th><th>Users</th></tr>
-				</thead>
-				<tbody>
-					for _, t := range l.Titles {
-						<tr>
-							<td class="font-medium">{ t.Name }</td>
-							<td class="opacity-70">{ kindLabels[t.Kind] }</td>
-							<td>
-								<form class="flex flex-wrap items-center gap-x-4 gap-y-1" hx-post={ "/library/" + t.Kind + "/" + strconv.Itoa(t.ProviderID) } hx-trigger="change" hx-target="find .status" hx-swap="outerHTML">
-									for _, u := range l.Users {
-										<label class="flex items-center gap-1 text-sm">
-											<input type="checkbox" class="checkbox checkbox-xs" name="user" value={ u.ID } checked?={ slices.Contains(l.Own[t.Title], u.ID) }/>
-											{ u.Name }
-										</label>
-									}
-									@TitleStatus(len(l.Own[t.Title]) > 0)
-								</form>
-							</td>
-						</tr>
-					}
-					if len(l.Titles) == 0 {
-						<tr><td colspan="3" class="text-center opacity-60 py-6">Radarr and Sonarr have no movie or series.</td></tr>
-					}
-				</tbody>
-			</table>
+		<div id="library" class="space-y-4" data-view="grid" data-tab="movie">
+			<div class="space-y-1">
+				<h1 class="text-xl font-semibold">Library</h1>
+				<p class="text-sm opacity-70">
+					A file counts as watched when each user of its title watched it. The default users are { userNames(l.Users, l.Defaults) }.
+					Select users on a title to give it its own users. A change is saved at once.
+				</p>
+			</div>
+			<div class="flex flex-wrap items-center gap-3">
+				<div role="tablist" class="tabs tabs-box tabs-sm">
+					<button type="button" role="tab" class="tab tab-active" data-set-tab="movie">Movies <span class="badge badge-sm ml-2" data-count="movie">{ strconv.Itoa(len(l.kind(settings.KindMovie))) }</span></button>
+					<button type="button" role="tab" class="tab" data-set-tab="series">TV shows <span class="badge badge-sm ml-2" data-count="series">{ strconv.Itoa(len(l.kind(settings.KindSeries))) }</span></button>
+				</div>
+				<label class="input input-sm flex-1 min-w-48">
+					@icon("M21 21l-4.3-4.3M11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14z")
+					<input id="search" type="search" placeholder="Search movies and TV shows" autocomplete="off" aria-label="Search movies and TV shows"/>
+					<kbd class="kbd kbd-sm">⌘K</kbd>
+				</label>
+				<div class="join">
+					<button type="button" class="btn btn-sm btn-square join-item btn-active" data-set-view="grid" title="Grid of posters" aria-label="Grid of posters">
+						@icon("M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z")
+					</button>
+					<button type="button" class="btn btn-sm btn-square join-item" data-set-view="list" title="List" aria-label="List">
+						@icon("M4 6h16M4 12h16M4 18h16")
+					</button>
+				</div>
+			</div>
+			@titles(l, settings.KindMovie, "Movies", false)
+			@titles(l, settings.KindSeries, "TV shows", true)
+			<p id="no-match" class="text-center opacity-60 py-10" hidden>No movie or TV show matches the search.</p>
+			<template id="user-options">
+				@userOptions("user", l.Users, nil)
+			</template>
 		</div>
 	}
 }
 
-// TitleStatus tells whether a title has its own users. It is the part of a
-// row that a change replaces.
-templ TitleStatus(own bool) {
-	if own {
-		<span class="badge badge-sm badge-primary badge-outline status">Own users</span>
-	} else {
-		<span class="badge badge-sm badge-ghost status">Default users</span>
+// titles is the section of one kind. The heading shows only in a search,
+// when the two sections are on the page together.
+templ titles(l Library, kind, heading string, hidden bool) {
+	<section data-kind={ kind } class="space-y-2" hidden?={ hidden }>
+		<h2 class="section-heading font-semibold" hidden>{ heading }</h2>
+		<div class="titles">
+			for _, t := range l.kind(kind) {
+				<div class="title" data-name={ lower(t.Name) }>
+					if t.Poster != "" {
+						<img class="poster" src={ t.Poster } alt="" loading="lazy" referrerpolicy="no-referrer"/>
+					} else {
+						<div class="poster poster-missing">{ t.Name }</div>
+					}
+					<div class="title-name" title={ t.Name }>{ t.Name }</div>
+					<form hx-post={ "/library/" + t.Kind + "/" + strconv.Itoa(t.ProviderID) } hx-trigger="change" hx-swap="none">
+						@userPicker("Default users", l.Users, l.Own[t.Title])
+					</form>
+				</div>
+			}
+		</div>
+		if len(l.kind(kind)) == 0 {
+			<p class="text-center opacity-60 py-10">No title of this kind in Radarr or Sonarr.</p>
+		}
+	</section>
+}
+
+// userPicker is a dropdown checklist of Jellyfin users. Its children are the
+// options (userOptions). With no children, app.js copies the options from
+// the "user-options" template when the dropdown opens, and selects the ids in
+// data-users: a page with many pickers then holds the users one time. empty
+// is the label when no user is selected.
+templ userPicker(empty string, users []jellyfin.User, selected []string) {
+	<details class="picker dropdown w-full" data-empty={ empty } data-users={ strings.Join(selected, ",") }>
+		<summary class="btn btn-sm w-full justify-between gap-2 font-normal">
+			<span class="picker-label truncate">{ cmp.Or(userNames(users, selected), empty) }</span>
+			@icon("M6 9l6 6 6-6")
+		</summary>
+		<ul class="picker-options dropdown-content menu menu-sm flex-nowrap bg-base-100 border border-base-300 rounded-box shadow-lg z-20 mt-1 min-w-full w-max max-h-64 overflow-y-auto">
+			{ children... }
+		</ul>
+	</details>
+}
+
+// userOptions is the checklist in a userPicker.
+templ userOptions(name string, users []jellyfin.User, selected []string) {
+	for _, u := range users {
+		<li>
+			<label>
+				<input type="checkbox" class="checkbox checkbox-xs" name={ name } value={ u.ID } checked?={ slices.Contains(selected, u.ID) }/>
+				<span>{ u.Name }</span>
+			</label>
+		</li>
 	}
+}
+
+// icon is a 16 px outline icon with the given SVG path.
+templ icon(path string) {
+	<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-4 shrink-0 opacity-70" aria-hidden="true"><path d={ path }></path></svg>
 }

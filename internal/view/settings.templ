@@ -1,7 +1,6 @@
 package view
 
 import (
-	"slices"
 	"strconv"
 
 	"github.com/indiependente/jellyseen/internal/arr"
@@ -83,14 +82,13 @@ templ SettingsForm(d Settings) {
 				} else if len(d.Users) == 0 {
 					<p class="text-sm">Save the connection to Jellyfin to select the users.</p>
 				}
-				<div class="flex flex-wrap gap-x-6 gap-y-2">
-					for _, u := range d.Users {
-						<label class="flex items-center gap-2 text-sm">
-							<input type="checkbox" class="checkbox checkbox-sm" name="jellyfin_user" value={ u.ID } checked?={ slices.Contains(d.Values.JellyfinUsers, u.ID) }/>
-							{ u.Name }
-						</label>
-					}
-				</div>
+				if len(d.Users) > 0 {
+					<div class="w-full sm:w-80">
+						@userPicker("Select users", d.Users, d.Values.JellyfinUsers) {
+							@userOptions("jellyfin_user", d.Users, d.Values.JellyfinUsers)
+						}
+					</div>
+				}
 			</div>
 		</div>
 		<div class="card bg-base-100 shadow">

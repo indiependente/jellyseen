@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/indiependente/jellyseen/internal/jellyfin"
-	"github.com/indiependente/jellyseen/internal/settings"
 	"github.com/indiependente/jellyseen/internal/store"
 )
 
@@ -36,7 +35,8 @@ func keyHint(stored string) string {
 	return ""
 }
 
-var kindLabels = map[string]string{settings.KindMovie: "Movie", settings.KindSeries: "Series"}
+// lower is the form of a title that the search compares.
+func lower(s string) string { return strings.ToLower(s) }
 
 // userNames lists the names of the users with the given ids.
 func userNames(users []jellyfin.User, ids []string) string {

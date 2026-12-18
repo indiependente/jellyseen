@@ -158,16 +158,30 @@ func TestMovieByTmdbMissing(t *testing.T) {
 
 func TestTitles(t *testing.T) {
 	_, c := newServer(t, map[string]string{
-		"GET /api/v3/movie":  `[{"id":3,"title":"Arrival","tmdbId":329865}]`,
-		"GET /api/v3/series": `[{"id":7,"title":"Breaking Bad","tvdbId":81189,"qualityProfileId":4}]`,
+		"GET /api/v3/movie": `[{"id":3,"title":"Arrival","tmdbId":329865,"images":[
+			{"coverType":"fanart","remoteUrl":"https://image.tmdb.org/t/p/original/fan.jpg"},
+			{"coverType":"poster","remoteUrl":"https://image.tmdb.org/t/p/original/arrival.jpg"}]}]`,
+		"GET /api/v3/series": `[{"id":7,"title":"Breaking Bad","tvdbId":81189,"qualityProfileId":4,"images":[
+			{"coverType":"poster","remoteUrl":"https://artworks.thetvdb.com/banners/posters/81189-10.jpg"}]},
+			{"id":8,"title":"No Art","tvdbId":1}]`,
 	})
 
 	movies, err := c.Movies(t.Context())
-	if err != nil || len(movies) != 1 || movies[0] != (MovieTitle{Title: "Arrival", TmdbID: 329865}) {
+	if err != nil || len(movies) != 1 || movies[0].Title != "Arrival" || movies[0].TmdbID != 329865 {
 		t.Fatalf("movies = %+v, %v", movies, err)
 	}
+	// A TMDB poster comes in a size that fits a grid, not the original.
+	if got := movies[0].Poster; got != "https://image.tmdb.org/t/p/w342/arrival.jpg" {
+		t.Fatalf("movie poster = %q", got)
+	}
 	series, err := c.Series(t.Context())
-	if err != nil || len(series) != 1 || series[0].Title != "Breaking Bad" {
+	if err != nil || len(series) != 2 || series[0].Title != "Breaking Bad" {
 		t.Fatalf("series = %+v, %v", series, err)
+	}
+	if got := series[0].Poster; got != "https://artworks.thetvdb.com/banners/posters/81189-10.jpg" {
+		t.Fatalf("series poster = %q", got)
+	}
+	if got := series[1].Poster; got != "" {
+		t.Fatalf("poster of a series with no image = %q", got)
 	}
 }

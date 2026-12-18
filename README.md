@@ -67,6 +67,11 @@ users of that title. A title with no user selected uses the default users.
 For example, a series that only one person follows can be replaced when that
 person watched it.
 
+The library shows the movies and the TV shows in two tabs, as a grid of
+posters or as a list. Press Cmd+K (or Ctrl+K) to search the two kinds at the
+same time. Your browser loads each poster from TMDB or TheTVDB, with the URL
+that Radarr or Sonarr gives.
+
 ### Known limits
 
 - While a series is on the compact profile (usually minutes, at most
@@ -169,4 +174,4 @@ Layout:
 | `internal/settings` | The settings that the settings page stores |
 | `internal/store`, `db/` | sqlc queries and goose migrations |
 | `internal/web`, `internal/view` | Dashboard handlers and templ views |
-| `assets/` | Tailwind input, compiled CSS and htmx, embedded in the binary |
+| `assets/` | Tailwind input, compiled CSS, `app.js` and htmx, embedded in the binary |
