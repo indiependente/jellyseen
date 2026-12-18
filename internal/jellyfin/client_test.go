@@ -39,8 +39,15 @@ func TestPlayedItems(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(srv.URL, "key", "jellyfin", srv.Client())
-	items, err := c.PlayedItems(t.Context())
+	c := New(srv.URL, "key", srv.Client())
+	users, err := c.Users(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(users) != 2 || users[1] != (User{ID: "u2", Name: "jellyfin"}) {
+		t.Fatalf("users = %+v", users)
+	}
+	items, err := c.PlayedItems(t.Context(), "u2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,13 +66,11 @@ func TestPlayedItems(t *testing.T) {
 	}
 }
 
-func TestPlayedItemsUnknownUser(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": "u1", "Name": "other"}})
-	}))
+func TestPlayedItemsFailsOnAnError(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
 	defer srv.Close()
 
-	if _, err := New(srv.URL, "key", "jellyfin", srv.Client()).PlayedItems(t.Context()); err == nil {
-		t.Fatal("want an error for a missing user")
+	if _, err := New(srv.URL, "key", srv.Client()).PlayedItems(t.Context(), "gone"); err == nil {
+		t.Fatal("want an error for a user that Jellyfin does not have")
 	}
 }

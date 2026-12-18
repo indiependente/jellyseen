@@ -18,9 +18,9 @@ daisyUI) and an SQLite database.
 
 jellyseen works in two steps, each a **job**:
 
-1. **Scan.** Read the movies and episodes that the Jellyfin user in the
-   settings has marked as played, and list the ones whose file is at or above
-   the size limit for movies or for episodes. A scan changes nothing.
+1. **Scan.** Read the movies and episodes that the selected Jellyfin users
+   have marked as played, and list the ones whose file is at or above the
+   size limit for movies or for episodes. A scan changes nothing.
 2. **Search and replace.** From the scan's page, one click queues a job that
    searches a compact release for each file the scan found. Each file is
    checked again first, so a file that is no longer watched or large is
@@ -56,25 +56,37 @@ database, so they never change Sonarr or Radarr at the same time.
 Items whose movie or series is already on the compact profile are skipped: you
 chose that profile, so the file is as small as it gets.
 
+### Who must watch a file
+
+You select one or more Jellyfin users on the settings page. These are the
+default users. A file counts as watched only when each of them watched it, so
+nobody gets the compact file before they see the full one.
+
+A movie or a series can have its own users: open **Library** and select the
+users of that title. A title with no user selected uses the default users.
+For example, a series that only one person follows can be replaced when that
+person watched it.
+
 ### Known limits
 
 - While a series is on the compact profile (usually minutes, at most
   the search timeout), a new episode of that series that airs in that window is
   also grabbed on the compact profile.
-- Only one Jellyfin user counts as "watched".
 - jellyseen runs as a single instance: at startup it marks the jobs left
   running as failed and clears the locks.
 
 ## Configuration
 
 Open the dashboard and select **Settings**. On the first launch the dashboard
-opens the settings page for you. jellyseen checks each connection before it
-saves, and the next job uses the saved settings: no restart is necessary.
+opens the settings page for you: save the connections first, then select the
+Jellyfin users from the list that the page shows. jellyseen checks each
+connection before it saves, and the next job uses the saved settings: no
+restart is necessary.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | Jellyfin URL and API key | none | Jellyfin base URL, and a key from Dashboard, API Keys |
-| Jellyfin user | none | The user whose watched items count |
+| Jellyfin users | none | The default users: a file counts as watched when each of them watched it |
 | Sonarr URL and API key | none | Sonarr base URL and API key |
 | Radarr URL and API key | none | Radarr base URL and API key |
 | Compact quality profile (Sonarr, Radarr) | `Compact 1080p` | Name of the compact quality profile in each app |

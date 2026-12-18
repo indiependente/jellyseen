@@ -17,7 +17,6 @@ import (
 	"github.com/indiependente/jellyseen/internal/compact"
 	"github.com/indiependente/jellyseen/internal/config"
 	"github.com/indiependente/jellyseen/internal/jobs"
-	"github.com/indiependente/jellyseen/internal/settings"
 	"github.com/indiependente/jellyseen/internal/store"
 	"github.com/indiependente/jellyseen/internal/web"
 )
@@ -56,9 +55,7 @@ func run(log *slog.Logger) error {
 
 	go worker.Start(ctx)
 
-	srv := &http.Server{Addr: cfg.Addr, Handler: web.New(q, worker, func(ctx context.Context, v settings.Values) error {
-		return compact.Verify(ctx, hc, v)
-	}), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: cfg.Addr, Handler: web.New(q, worker, compact.NewServices(hc)), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)

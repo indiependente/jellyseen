@@ -11,6 +11,7 @@ import (
 
 	"github.com/indiependente/jellyseen/internal/arr"
 	"github.com/indiependente/jellyseen/internal/jellyfin"
+	"github.com/indiependente/jellyseen/internal/settings"
 	"github.com/indiependente/jellyseen/internal/store"
 )
 
@@ -20,9 +21,12 @@ const (
 	mvCompact = 25
 )
 
-type fakeWatched []jellyfin.Item
+// fakeWatched holds the played items of each user id.
+type fakeWatched map[string][]jellyfin.Item
 
-func (f fakeWatched) PlayedItems(context.Context) ([]jellyfin.Item, error) { return f, nil }
+func (f fakeWatched) PlayedItems(_ context.Context, userID string) ([]jellyfin.Item, error) {
+	return f[userID], nil
+}
 
 type fakeArr struct {
 	series      []arr.Series
@@ -118,6 +122,7 @@ func (f *fakeArr) SearchMovie(_ context.Context, id int) (int, error) {
 
 type harness struct {
 	r     *Runner
+	users fakeWatched
 	tv    *fakeArr
 	mv    *fakeArr
 	q     *store.Queries
@@ -134,8 +139,9 @@ func newHarness(t *testing.T, watched []jellyfin.Item, dryRun bool) *harness {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
-	h := &harness{tv: newFakeArr(), mv: newFakeArr(), q: store.New(conn), clock: time.Unix(1_800_000_000, 0)}
-	h.r = New(fakeWatched(watched), h.tv, h.mv, h.q, Settings{
+	h := &harness{users: fakeWatched{"u1": watched}, tv: newFakeArr(), mv: newFakeArr(), q: store.New(conn), clock: time.Unix(1_800_000_000, 0)}
+	h.r = New(h.users, h.tv, h.mv, h.q, Settings{
+		Users:           []string{"u1"},
 		TVProfileID:     tvCompact,
 		MovieProfileID:  mvCompact,
 		EpisodeMinBytes: 3 * gb,
@@ -411,5 +417,65 @@ func TestRunOnlyActsOnTheGivenItems(t *testing.T) {
 	}
 	if len(h.mv.searches) != 0 || len(h.tv.searches) != 1 {
 		t.Fatalf("movie searches %v, tv searches %v", h.mv.searches, h.tv.searches)
+	}
+}
+
+func found(h *harness) []string {
+	ids := []string{}
+	for _, f := range h.last.Found {
+		ids = append(ids, f.JellyfinID)
+	}
+
+	return ids
+}
+
+func TestFileCountsOnlyWhenAllUsersWatchedIt(t *testing.T) {
+	h := newHarness(t, []jellyfin.Item{arrival}, true)
+	h.mv.movies[329865] = &arr.MovieInfo{ID: 3, QualityProfileID: 4, FileID: 30, Size: 20 * gb}
+	h.r.s.Users = []string{"u1", "u2"}
+
+	h.run(t)
+	if len(h.last.Found) != 0 {
+		t.Fatalf("u2 did not watch the movie, found %v", found(h))
+	}
+
+	h.users["u2"] = []jellyfin.Item{arrival}
+	h.run(t)
+	if !slices.Equal(found(h), []string{"m1"}) {
+		t.Fatalf("all users watched the movie, found %v", found(h))
+	}
+}
+
+func TestTitleUsersReplaceTheDefaultUsers(t *testing.T) {
+	// u1 is the default user. The movie and the series each belong to u2.
+	h := newHarness(t, []jellyfin.Item{arrival}, true)
+	h.mv.movies[329865] = &arr.MovieInfo{ID: 3, QualityProfileID: 4, FileID: 30, Size: 20 * gb}
+	withBigEpisode(h)
+	h.users["u2"] = []jellyfin.Item{pilot}
+	for _, title := range []settings.Title{
+		{Kind: settings.KindMovie, ProviderID: arrival.TmdbID},
+		{Kind: settings.KindSeries, ProviderID: pilot.SeriesTvdbID},
+	} {
+		if err := settings.SetTitleUsers(t.Context(), h.q, title, []string{"u2"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h.run(t)
+
+	// u2 did not watch the movie, and u1 did not watch the episode.
+	if !slices.Equal(found(h), []string{"e1"}) {
+		t.Fatalf("found %v, want only the episode", found(h))
+	}
+}
+
+func TestNoUsersFindsNothing(t *testing.T) {
+	h := newHarness(t, []jellyfin.Item{arrival}, true)
+	h.mv.movies[329865] = &arr.MovieInfo{ID: 3, QualityProfileID: 4, FileID: 30, Size: 20 * gb}
+	h.r.s.Users = nil
+
+	h.run(t)
+	if len(h.last.Found) != 0 {
+		t.Fatalf("found %v", found(h))
 	}
 }

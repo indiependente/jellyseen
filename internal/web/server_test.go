@@ -8,15 +8,43 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/indiependente/jellyseen/internal/compact"
+	"github.com/indiependente/jellyseen/internal/jellyfin"
 	"github.com/indiependente/jellyseen/internal/jobs"
 	"github.com/indiependente/jellyseen/internal/settings"
 	"github.com/indiependente/jellyseen/internal/store"
 )
+
+// fakeServices stands in for Jellyfin, Sonarr and Radarr. It has two users
+// and two titles.
+type fakeServices struct {
+	verifyErr error
+	verified  settings.Values
+}
+
+func (f *fakeServices) Verify(_ context.Context, v settings.Values) error {
+	f.verified = v
+
+	return f.verifyErr
+}
+
+func (f *fakeServices) Users(context.Context, settings.Values) ([]jellyfin.User, error) {
+	return []jellyfin.User{{ID: "u1", Name: "anna"}, {ID: "u2", Name: "bob"}}, nil
+}
+
+func (f *fakeServices) Titles(context.Context, settings.Values) ([]compact.LibraryTitle, error) {
+	return []compact.LibraryTitle{
+		{Kind: settings.KindMovie, ProviderID: 329865, Name: "Arrival"},
+		{Kind: settings.KindSeries, ProviderID: 81189, Name: "Breaking Bad"},
+	}, nil
+}
 
 type fakeJobs struct {
 	q        *store.Queries
@@ -60,9 +88,9 @@ func (f *fakeJobs) SetInterval(_ context.Context, d time.Duration) error {
 // newTestServer returns a server with complete settings.
 func newTestServer(t *testing.T) (http.Handler, *store.Queries, *fakeJobs) {
 	t.Helper()
-	h, q, j := newBareServer(t, func(context.Context, settings.Values) error { return nil })
+	h, q, j := newBareServer(t, &fakeServices{})
 	v := settings.Defaults()
-	v.JellyfinURL, v.JellyfinKey, v.JellyfinUser = "http://jellyfin:8096", "jellyfin-secret", "anna"
+	v.JellyfinURL, v.JellyfinKey, v.JellyfinUsers = "http://jellyfin:8096", "jellyfin-secret", []string{"u1"}
 	v.SonarrURL, v.SonarrKey = "http://sonarr:8989", "sonarr-secret"
 	v.RadarrURL, v.RadarrKey = "http://radarr:7878", "radarr-secret"
 	if err := settings.Save(t.Context(), q, v); err != nil {
@@ -73,7 +101,7 @@ func newTestServer(t *testing.T) (http.Handler, *store.Queries, *fakeJobs) {
 }
 
 // newBareServer returns a server with no settings, as on a first launch.
-func newBareServer(t *testing.T, verify Verify) (http.Handler, *store.Queries, *fakeJobs) {
+func newBareServer(t *testing.T, svc *fakeServices) (http.Handler, *store.Queries, *fakeJobs) {
 	t.Helper()
 	conn, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -83,7 +111,7 @@ func newBareServer(t *testing.T, verify Verify) (http.Handler, *store.Queries, *
 	q := store.New(conn)
 	j := &fakeJobs{q: q, interval: 6 * time.Hour}
 
-	return New(q, j, verify), q, j
+	return New(q, j, svc), q, j
 }
 
 func do(t *testing.T, h http.Handler, method, path string, form url.Values, htmx bool) *httptest.ResponseRecorder {
@@ -245,7 +273,7 @@ func TestIcon(t *testing.T) {
 
 func settingsForm() url.Values {
 	return url.Values{
-		"jellyfin_url": {"http://jf:8096"}, "jellyfin_key": {"jk"}, "jellyfin_user": {"anna"},
+		"jellyfin_url": {"http://jf:8096"}, "jellyfin_key": {"jk"}, "jellyfin_user": {"u1", "u2"},
 		"sonarr_url": {"http://sonarr:8989"}, "sonarr_key": {"sk"}, "sonarr_profile": {"Small"},
 		"radarr_url": {"http://radarr:7878"}, "radarr_key": {"rk"}, "radarr_profile": {"Tiny"},
 		"episode_min_gb": {"2.5"}, "movie_min_gb": {"8"},
@@ -253,16 +281,52 @@ func settingsForm() url.Values {
 	}
 }
 
-func TestFirstLaunchOpensSettings(t *testing.T) {
-	h, _, _ := newBareServer(t, nil)
+func loadSettings(t *testing.T, q *store.Queries) settings.Values {
+	t.Helper()
+	v, err := settings.Load(t.Context(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return v
+}
+
+func TestFirstLaunchAsksForTheConnectionsThenTheUsers(t *testing.T) {
+	h, q, _ := newBareServer(t, &fakeServices{})
 
 	rec := do(t, h, http.MethodGet, "/", nil, false)
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/settings" {
 		t.Fatalf("code %d, location %q", rec.Code, rec.Header().Get("Location"))
 	}
-	rec = do(t, h, http.MethodGet, "/settings", nil, false)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `name="jellyfin_url"`) {
-		t.Fatalf("code %d, body %s", rec.Code, rec.Body.String())
+	// With no connection there is no list of users yet.
+	body := do(t, h, http.MethodGet, "/settings", nil, false).Body.String()
+	if !strings.Contains(body, `name="jellyfin_url"`) || strings.Contains(body, `name="jellyfin_user"`) {
+		t.Fatalf("first page: %s", body)
+	}
+
+	// Step 1: the connections. The page then lists the users.
+	form := settingsForm()
+	form.Del("jellyfin_user")
+	body = do(t, h, http.MethodPost, "/settings", form, true).Body.String()
+	for _, want := range []string{"select the Jellyfin users", `value="u1"`, "anna", `value="u2"`, "bob"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("after step 1 the page lacks %q", want)
+		}
+	}
+	if loadSettings(t, q).Configured() {
+		t.Fatal("settings with no user must not be complete")
+	}
+	if rec := do(t, h, http.MethodGet, "/", nil, false); rec.Code != http.StatusSeeOther {
+		t.Fatalf("dashboard before the users are selected: code %d", rec.Code)
+	}
+
+	// Step 2: the users.
+	body = do(t, h, http.MethodPost, "/settings", settingsForm(), true).Body.String()
+	if !strings.Contains(body, `value="u2" checked`) {
+		t.Fatalf("after step 2: %s", body)
+	}
+	if rec := do(t, h, http.MethodGet, "/", nil, false); rec.Code != http.StatusOK {
+		t.Fatalf("dashboard after setup: code %d", rec.Code)
 	}
 }
 
@@ -270,8 +334,8 @@ func TestSettingsPageHidesKeys(t *testing.T) {
 	h, _, _ := newTestServer(t)
 
 	body := do(t, h, http.MethodGet, "/settings", nil, false).Body.String()
-	if !strings.Contains(body, `value="http://sonarr:8989"`) {
-		t.Fatalf("page lacks the stored URL: %s", body)
+	if !strings.Contains(body, `value="http://sonarr:8989"`) || !strings.Contains(body, `value="u1" checked`) {
+		t.Fatalf("page lacks the stored URL or user: %s", body)
 	}
 	if strings.Contains(body, "secret") {
 		t.Fatal("page shows a stored API key")
@@ -279,12 +343,8 @@ func TestSettingsPageHidesKeys(t *testing.T) {
 }
 
 func TestSaveSettings(t *testing.T) {
-	var verified settings.Values
-	h, q, _ := newBareServer(t, func(_ context.Context, v settings.Values) error {
-		verified = v
-
-		return nil
-	})
+	svc := &fakeServices{}
+	h, q, _ := newBareServer(t, svc)
 
 	if rec := do(t, h, http.MethodPost, "/settings", settingsForm(), false); rec.Code != http.StatusForbidden {
 		t.Fatalf("plain POST: code %d", rec.Code)
@@ -294,17 +354,13 @@ func TestSaveSettings(t *testing.T) {
 		t.Fatalf("code %d, body %s", rec.Code, rec.Body.String())
 	}
 	want := settings.Values{
-		JellyfinURL: "http://jf:8096", JellyfinKey: "jk", JellyfinUser: "anna",
+		JellyfinURL: "http://jf:8096", JellyfinKey: "jk", JellyfinUsers: []string{"u1", "u2"},
 		SonarrURL: "http://sonarr:8989", SonarrKey: "sk", SonarrProfile: "Small",
 		RadarrURL: "http://radarr:7878", RadarrKey: "rk", RadarrProfile: "Tiny",
 		EpisodeMinGB: 2.5, MovieMinGB: 8, SearchTimeout: 12 * time.Hour, RetryAfter: 48 * time.Hour,
 	}
-	got, err := settings.Load(t.Context(), q)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != want || verified != want {
-		t.Fatalf("saved %+v\nverified %+v\nwant %+v", got, verified, want)
+	if got := loadSettings(t, q); !reflect.DeepEqual(got, want) || !reflect.DeepEqual(svc.verified, want) {
+		t.Fatalf("saved %+v\nverified %+v\nwant %+v", got, svc.verified, want)
 	}
 
 	// An empty key field keeps the stored key.
@@ -312,16 +368,13 @@ func TestSaveSettings(t *testing.T) {
 	form.Set("sonarr_key", "")
 	form.Set("movie_min_gb", "9")
 	do(t, h, http.MethodPost, "/settings", form, true)
-	got, _ = settings.Load(t.Context(), q)
-	if got.SonarrKey != "sk" || got.MovieMinGB != 9 {
+	if got := loadSettings(t, q); got.SonarrKey != "sk" || got.MovieMinGB != 9 {
 		t.Fatalf("after the second save: %+v", got)
 	}
 }
 
 func TestSaveSettingsRejects(t *testing.T) {
-	h, q, _ := newBareServer(t, func(context.Context, settings.Values) error {
-		return errors.New("sonarr: quality profile \"Small\" not found")
-	})
+	h, q, _ := newBareServer(t, &fakeServices{verifyErr: errors.New("sonarr: quality profile \"Small\" not found")})
 
 	bad := settingsForm()
 	bad.Set("movie_min_gb", "abc")
@@ -331,18 +384,69 @@ func TestSaveSettingsRejects(t *testing.T) {
 	bad = settingsForm()
 	bad.Set("radarr_url", "radarr")
 	if rec := do(t, h, http.MethodPost, "/settings", bad, true); !strings.Contains(rec.Body.String(), "Radarr URL") {
-		t.Fatalf("bad url: code %d, body %s", rec.Code, rec.Body.String())
+		t.Fatalf("bad url: body %s", rec.Body.String())
 	}
 
 	rec := do(t, h, http.MethodPost, "/settings", settingsForm(), true)
 	if !strings.Contains(rec.Body.String(), "not found") {
-		t.Fatalf("failed check: code %d, body %s", rec.Code, rec.Body.String())
+		t.Fatalf("failed check: body %s", rec.Body.String())
 	}
 	// The form keeps what the user typed, and nothing is saved.
 	if !strings.Contains(rec.Body.String(), `value="http://jf:8096"`) {
 		t.Fatalf("form lost the input: %s", rec.Body.String())
 	}
-	if got, _ := settings.Load(t.Context(), q); got != settings.Defaults() {
+	if got := loadSettings(t, q); !reflect.DeepEqual(got, settings.Defaults()) {
 		t.Fatalf("settings were saved: %+v", got)
+	}
+}
+
+func TestLibrary(t *testing.T) {
+	h, q, _ := newTestServer(t)
+	ctx := t.Context()
+	series := settings.Title{Kind: settings.KindSeries, ProviderID: 81189}
+	if err := settings.SetTitleUsers(ctx, q, series, []string{"u2"}); err != nil {
+		t.Fatal(err)
+	}
+
+	body := do(t, h, http.MethodGet, "/library", nil, false).Body.String()
+	for _, want := range []string{"Arrival", "Breaking Bad", `hx-post="/library/movie/329865"`, "Default users", "Own users", `value="u2" checked`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("library lacks %q", want)
+		}
+	}
+
+	movie := "/library/movie/329865"
+	if rec := do(t, h, http.MethodPost, movie, url.Values{"user": {"u1", "u2"}}, false); rec.Code != http.StatusForbidden {
+		t.Fatalf("plain POST: code %d", rec.Code)
+	}
+	rec := do(t, h, http.MethodPost, movie, url.Values{"user": {"u1", "u2"}}, true)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Own users") {
+		t.Fatalf("code %d, body %s", rec.Code, rec.Body.String())
+	}
+	own, _ := settings.TitleUsers(ctx, q)
+	if got := own[settings.Title{Kind: settings.KindMovie, ProviderID: 329865}]; !slices.Equal(got, []string{"u1", "u2"}) {
+		t.Fatalf("movie users = %v", got)
+	}
+
+	// No user selected: the title uses the default users again.
+	rec = do(t, h, http.MethodPost, "/library/series/81189", nil, true)
+	if !strings.Contains(rec.Body.String(), "Default users") {
+		t.Fatalf("body %s", rec.Body.String())
+	}
+	if own, _ = settings.TitleUsers(ctx, q); len(own) != 1 {
+		t.Fatalf("after the reset: %v", own)
+	}
+
+	for _, path := range []string{"/library/game/1", "/library/movie/abc"} {
+		if rec := do(t, h, http.MethodPost, path, nil, true); rec.Code != http.StatusNotFound {
+			t.Errorf("%s: code %d", path, rec.Code)
+		}
+	}
+}
+
+func TestLibraryBeforeSetupOpensSettings(t *testing.T) {
+	h, _, _ := newBareServer(t, &fakeServices{})
+	if rec := do(t, h, http.MethodGet, "/library", nil, false); rec.Code != http.StatusSeeOther {
+		t.Fatalf("code %d", rec.Code)
 	}
 }

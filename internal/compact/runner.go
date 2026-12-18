@@ -5,7 +5,8 @@
 //     search with nothing queued (or the timeout) means no release;
 //  2. give each Sonarr series that jellyseen moved to the compact profile its
 //     original profile back, once none of its episodes is still searching;
-//  3. find watched files over the size limits and start a compact search.
+//  3. find watched files over the size limits and start a compact search. A
+//     file counts as watched when each Jellyfin user of its title watched it.
 //
 // Radarr has a profile per movie, so a movie moves to the compact profile for
 // good. Sonarr has a profile per series only, so the series moves to the
@@ -20,10 +21,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/indiependente/jellyseen/internal/arr"
 	"github.com/indiependente/jellyseen/internal/jellyfin"
+	"github.com/indiependente/jellyseen/internal/settings"
 	"github.com/indiependente/jellyseen/internal/store"
 )
 
@@ -54,9 +57,9 @@ type Result struct {
 	Found []Found
 }
 
-// Watched lists the items the user has watched.
+// Watched lists the items a Jellyfin user has watched.
 type Watched interface {
-	PlayedItems(ctx context.Context) ([]jellyfin.Item, error)
+	PlayedItems(ctx context.Context, userID string) ([]jellyfin.Item, error)
 }
 
 type commands interface {
@@ -87,6 +90,7 @@ type Movies interface {
 
 // Settings control what counts as large and how long to wait for a release.
 type Settings struct {
+	Users           []string // ids of the default Jellyfin users
 	TVProfileID     int
 	MovieProfileID  int
 	EpisodeMinBytes int64
@@ -300,8 +304,54 @@ func (r *Runner) due(ctx context.Context, id string) (due, known bool, err error
 	return true, true, nil
 }
 
+// watchedByAll returns the items that each user of their title has watched.
+// The users of a title are its own selection, or else the default users.
+func (r *Runner) watchedByAll(ctx context.Context) ([]jellyfin.Item, error) {
+	own, err := settings.TitleUsers(ctx, r.q)
+	if err != nil {
+		return nil, err
+	}
+	users := slices.Clone(r.s.Users)
+	for _, ids := range own {
+		users = append(users, ids...)
+	}
+	slices.Sort(users)
+	users = slices.Compact(users)
+
+	played := map[string]map[string]bool{} // user id, then item id
+	seen := map[string]bool{}
+	var all []jellyfin.Item
+	for _, u := range users {
+		items, err := r.watched.PlayedItems(ctx, u)
+		if err != nil {
+			return nil, fmt.Errorf("played items of user %s: %w", u, err)
+		}
+		played[u] = map[string]bool{}
+		for _, it := range items {
+			played[u][it.ID] = true
+			if !seen[it.ID] {
+				seen[it.ID] = true
+				all = append(all, it)
+			}
+		}
+	}
+
+	return slices.DeleteFunc(all, func(it jellyfin.Item) bool {
+		title := settings.Title{Kind: settings.KindMovie, ProviderID: it.TmdbID}
+		if it.Kind == jellyfin.Episode {
+			title = settings.Title{Kind: settings.KindSeries, ProviderID: it.SeriesTvdbID}
+		}
+		need, ok := own[title]
+		if !ok {
+			need = r.s.Users
+		}
+
+		return len(need) == 0 || slices.ContainsFunc(need, func(u string) bool { return !played[u][it.ID] })
+	}), nil
+}
+
 func (r *pass) discover(ctx context.Context) error {
-	watched, err := r.watched.PlayedItems(ctx)
+	watched, err := r.watchedByAll(ctx)
 	if err != nil {
 		return err
 	}
