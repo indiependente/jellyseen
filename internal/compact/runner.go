@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sync"
 	"time"
 
 	"github.com/indiependente/jellyseen/internal/arr"
@@ -30,14 +29,30 @@ import (
 
 // Item states.
 const (
-	StateCandidate = "candidate" // dry run: would be replaced
 	StateSearching = "searching"
 	StateDone      = "done"
 	StateNoRelease = "no_release"
 )
 
-// ErrBusy is returned when a run is already in progress.
-var ErrBusy = errors.New("a run is already in progress")
+// What a run did with a file it found.
+const (
+	ActionCandidate = "candidate" // dry run: would search
+	ActionSearching = "searching"
+)
+
+// Found is a watched file over the size limit that a run found.
+type Found struct {
+	JellyfinID string
+	Kind       string
+	Title      string
+	Size       int64
+	Action     string
+}
+
+// Result lists what a run found, in the order it found it.
+type Result struct {
+	Found []Found
+}
 
 // Watched lists the items the user has watched.
 type Watched interface {
@@ -76,21 +91,13 @@ type Settings struct {
 	MovieProfileID  int
 	EpisodeMinBytes int64
 	MovieMinBytes   int64
-	DryRun          bool
 	Timeout         time.Duration // give up on a search after this long
 	Grace           time.Duration // wait this long after a search before trusting an empty queue
 	RetryAfter      time.Duration // search again for an item that had no release
 }
 
-// Report describes the last run.
-type Report struct {
-	At       time.Time
-	Duration time.Duration
-	Err      error
-}
-
-// Runner replaces watched, large files. It is safe for concurrent use: only
-// one run happens at a time.
+// Runner replaces watched, large files. It is not safe for concurrent use:
+// the caller runs one pass or check at a time.
 type Runner struct {
 	watched Watched
 	tv      TV
@@ -99,9 +106,6 @@ type Runner struct {
 	s       Settings
 	log     *slog.Logger
 	now     func() time.Time
-
-	mu   sync.Mutex
-	last Report
 }
 
 // New returns a Runner.
@@ -109,43 +113,26 @@ func New(w Watched, tv TV, movies Movies, q *store.Queries, s Settings, log *slo
 	return &Runner{watched: w, tv: tv, movies: movies, q: q, s: s, log: log, now: time.Now}
 }
 
-// DryRun reports whether the runner only records candidates.
-func (r *Runner) DryRun() bool { return r.s.DryRun }
+// Run does one pass. In a dry run it only reads from Jellyfin, Sonarr and
+// Radarr, and reports the files it would search.
+func (r *Runner) Run(ctx context.Context, dry bool) (Result, error) {
+	p := &pass{Runner: r, dry: dry}
+	err := errors.Join(r.reconcile(ctx), r.restoreFlips(ctx), p.discover(ctx))
 
-// Last returns the report of the last finished run.
-func (r *Runner) Last() Report {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	return r.last
-}
-
-// Run does one pass. It returns ErrBusy when another pass is running.
-func (r *Runner) Run(ctx context.Context) error {
-	if !r.mu.TryLock() {
-		return ErrBusy
-	}
-	defer r.mu.Unlock()
-
-	start := r.now()
-	err := errors.Join(r.reconcile(ctx), r.restoreFlips(ctx), r.discover(ctx))
-	r.last = Report{At: start, Duration: r.now().Sub(start), Err: err}
-	if err != nil {
-		r.log.Error("run finished with errors", "err", err)
-	}
-
-	return err
+	return Result{Found: p.found}, err
 }
 
 // Check follows the searches in progress and restores series profiles, without
-// looking for new watched items. It returns ErrBusy when a run is in progress.
+// looking for new watched items.
 func (r *Runner) Check(ctx context.Context) error {
-	if !r.mu.TryLock() {
-		return ErrBusy
-	}
-	defer r.mu.Unlock()
-
 	return errors.Join(r.reconcile(ctx), r.restoreFlips(ctx))
+}
+
+// pass holds the state of one Run.
+type pass struct {
+	*Runner
+	dry   bool
+	found []Found
 }
 
 func (r *Runner) reconcile(ctx context.Context) error {
@@ -284,7 +271,7 @@ func (r *Runner) restoreFlips(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// due reports whether a watched item should be checked, and whether jellyfin
+// due reports whether a watched item should be checked, and whether jellyseen
 // already acted on it before.
 func (r *Runner) due(ctx context.Context, id string) (due, known bool, err error) {
 	it, err := r.q.GetItem(ctx, id)
@@ -301,10 +288,10 @@ func (r *Runner) due(ctx context.Context, id string) (due, known bool, err error
 		return r.now().Sub(time.Unix(it.UpdatedAt, 0)) > r.s.RetryAfter, true, nil
 	}
 
-	return true, it.State != StateCandidate, nil
+	return true, true, nil
 }
 
-func (r *Runner) discover(ctx context.Context) error {
+func (r *pass) discover(ctx context.Context) error {
 	watched, err := r.watched.PlayedItems(ctx)
 	if err != nil {
 		return err
@@ -353,7 +340,7 @@ func (r *Runner) discover(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (r *Runner) movie(ctx context.Context, it jellyfin.Item, known bool) error {
+func (r *pass) movie(ctx context.Context, it jellyfin.Item, known bool) error {
 	m, err := r.movies.MovieByTmdb(ctx, it.TmdbID)
 	if err != nil || m == nil || m.FileID == 0 || m.Size < r.s.MovieMinBytes {
 		return err
@@ -367,8 +354,8 @@ func (r *Runner) movie(ctx context.Context, it jellyfin.Item, known bool) error 
 		JellyfinID: it.ID, Kind: string(it.Kind), Title: it.Title,
 		ArrID: int64(m.ID), OldFileID: int64(m.FileID), OldSize: m.Size,
 	}
-	if r.s.DryRun {
-		return r.save(ctx, item, StateCandidate, "would switch to the compact profile and search")
+	if r.dry {
+		return r.record(ctx, item)
 	}
 	if err := r.movies.SetMovieProfile(ctx, m.ID, r.s.MovieProfileID); err != nil {
 		return err
@@ -380,10 +367,10 @@ func (r *Runner) movie(ctx context.Context, it jellyfin.Item, known bool) error 
 	item.CommandID = int64(cmd)
 	r.log.Info("searching compact release", "title", it.Title, "size", m.Size)
 
-	return r.save(ctx, item, StateSearching, "")
+	return r.record(ctx, item)
 }
 
-func (r *Runner) episodes(ctx context.Context, s arr.Series, watched []jellyfin.Item) error {
+func (r *pass) episodes(ctx context.Context, s arr.Series, watched []jellyfin.Item) error {
 	_, err := r.q.GetFlip(ctx, int64(s.ID))
 	flipped := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -426,10 +413,10 @@ func (r *Runner) episodes(ctx context.Context, s arr.Series, watched []jellyfin.
 		return nil
 	}
 
-	if r.s.DryRun {
+	if r.dry {
 		var errs []error
 		for _, t := range targets {
-			errs = append(errs, r.save(ctx, t, StateCandidate, "would search this episode on the compact profile"))
+			errs = append(errs, r.record(ctx, t))
 		}
 
 		return errors.Join(errs...)
@@ -458,15 +445,24 @@ func (r *Runner) episodes(ctx context.Context, s arr.Series, watched []jellyfin.
 	for _, t := range targets {
 		t.CommandID = int64(cmd)
 		r.log.Info("searching compact release", "title", t.Title, "size", t.OldSize)
-		errs = append(errs, r.save(ctx, t, StateSearching, ""))
+		errs = append(errs, r.record(ctx, t))
 	}
 
 	return errors.Join(errs...)
 }
 
-func (r *Runner) save(ctx context.Context, p store.UpsertItemParams, state, reason string) error {
+// record adds a file to the result and, in a real run, stores the search.
+func (r *pass) record(ctx context.Context, p store.UpsertItemParams) error {
+	action := ActionSearching
+	if r.dry {
+		action = ActionCandidate
+	}
+	r.found = append(r.found, Found{JellyfinID: p.JellyfinID, Kind: p.Kind, Title: p.Title, Size: p.OldSize, Action: action})
+	if r.dry {
+		return nil
+	}
 	now := r.now().Unix()
-	p.State, p.Reason, p.CreatedAt, p.UpdatedAt = state, reason, now, now
+	p.State, p.CreatedAt, p.UpdatedAt = StateSearching, now, now
 
 	return r.q.UpsertItem(ctx, p)
 }

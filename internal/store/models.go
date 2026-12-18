@@ -25,3 +25,36 @@ type Item struct {
 	CreatedAt  int64
 	UpdatedAt  int64
 }
+
+type Job struct {
+	ID         int64
+	DryRun     int64
+	Trigger    string
+	State      string
+	Error      string
+	Found      int64
+	Searched   int64
+	CreatedAt  int64
+	StartedAt  int64
+	FinishedAt int64
+}
+
+type JobItem struct {
+	JobID      int64
+	JellyfinID string
+	Kind       string
+	Title      string
+	OldSize    int64
+	Action     string
+}
+
+type Lock struct {
+	Name       string
+	Holder     string
+	AcquiredAt int64
+}
+
+type Setting struct {
+	Key   string
+	Value string
+}

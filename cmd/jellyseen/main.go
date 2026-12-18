@@ -1,5 +1,6 @@
 // Command jellyseen replaces watched, large movies and episodes with compact
-// releases through Radarr and Sonarr, and serves a small dashboard.
+// releases through Radarr and Sonarr. It runs jobs from a queue and serves a
+// small dashboard.
 package main
 
 import (
@@ -17,6 +18,7 @@ import (
 	"github.com/indiependente/jellyseen/internal/compact"
 	"github.com/indiependente/jellyseen/internal/config"
 	"github.com/indiependente/jellyseen/internal/jellyfin"
+	"github.com/indiependente/jellyseen/internal/jobs"
 	"github.com/indiependente/jellyseen/internal/store"
 	"github.com/indiependente/jellyseen/internal/web"
 )
@@ -66,19 +68,21 @@ func run(log *slog.Logger) error {
 			MovieProfileID:  movieProfile,
 			EpisodeMinBytes: int64(cfg.EpisodeMinGB * 1e9),
 			MovieMinBytes:   int64(cfg.MovieMinGB * 1e9),
-			DryRun:          cfg.DryRun,
 			Timeout:         cfg.Timeout,
 			Grace:           15 * time.Minute,
 			RetryAfter:      cfg.RetryAfter,
 		},
 		log,
 	)
-	log.Info("starting", "addr", cfg.Addr, "dry_run", cfg.DryRun, "interval", cfg.Interval,
-		"sonarr_profile", tvProfile, "radarr_profile", movieProfile)
+	worker := jobs.New(q, runner, log)
+	if err := worker.Recover(ctx); err != nil {
+		return fmt.Errorf("recover jobs: %w", err)
+	}
+	log.Info("starting", "addr", cfg.Addr, "sonarr_profile", tvProfile, "radarr_profile", movieProfile)
 
-	go schedule(ctx, runner, cfg.Interval)
+	go worker.Start(ctx)
 
-	srv := &http.Server{Addr: cfg.Addr, Handler: web.New(q, runner), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: cfg.Addr, Handler: web.New(q, worker), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -90,31 +94,4 @@ func run(log *slog.Logger) error {
 	}
 
 	return nil
-}
-
-// schedule runs a full pass at start and then every interval. Between passes,
-// a check every 15 minutes follows the searches in progress, so a series
-// gets its original profile back soon after its download.
-func schedule(ctx context.Context, r *compact.Runner, every time.Duration) {
-	const checkEvery = 15 * time.Minute
-	t := time.NewTicker(min(every, checkEvery))
-	defer t.Stop()
-	var last time.Time
-	for {
-		var err error
-		if time.Since(last) >= every {
-			last = time.Now()
-			err = r.Run(ctx)
-		} else {
-			err = r.Check(ctx)
-		}
-		if err != nil && !errors.Is(err, compact.ErrBusy) {
-			slog.Error("scheduled run", "err", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-	}
 }

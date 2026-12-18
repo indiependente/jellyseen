@@ -7,8 +7,8 @@ import (
 	"github.com/caarlos0/env/v11"
 )
 
-// Config holds every setting. Dry run is on by default: turn it off once the
-// candidate list looks right.
+// Config holds the settings that come from the environment. Dry run (per job)
+// and the schedule are set from the dashboard.
 type Config struct {
 	Addr   string `env:"ADDR" envDefault:":8080"`
 	DBPath string `env:"DB_PATH" envDefault:"jellyseen.db"`
@@ -27,10 +27,8 @@ type Config struct {
 
 	EpisodeMinGB float64       `env:"EPISODE_MIN_GB" envDefault:"3"`
 	MovieMinGB   float64       `env:"MOVIE_MIN_GB" envDefault:"10"`
-	Interval     time.Duration `env:"INTERVAL" envDefault:"6h"`
 	Timeout      time.Duration `env:"SEARCH_TIMEOUT" envDefault:"24h"`
 	RetryAfter   time.Duration `env:"RETRY_AFTER" envDefault:"168h"`
-	DryRun       bool          `env:"DRY_RUN" envDefault:"true"`
 }
 
 // Load reads the configuration from the environment.

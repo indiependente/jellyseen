@@ -33,6 +33,5 @@ SELECT
     CAST(coalesce(sum(CASE WHEN state = 'done' THEN old_size - new_size END), 0) AS INTEGER) AS saved_bytes,
     CAST(coalesce(sum(state = 'done'), 0) AS INTEGER) AS done,
     CAST(coalesce(sum(state = 'searching'), 0) AS INTEGER) AS searching,
-    CAST(coalesce(sum(state = 'no_release'), 0) AS INTEGER) AS no_release,
-    CAST(coalesce(sum(state = 'candidate'), 0) AS INTEGER) AS candidates
+    CAST(coalesce(sum(state = 'no_release'), 0) AS INTEGER) AS no_release
 FROM items;

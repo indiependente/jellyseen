@@ -12,12 +12,21 @@ daisyUI) and an SQLite database.
 
 ## How it works
 
-Every `INTERVAL` (6 hours by default), jellyseen:
+jellyseen runs **jobs**. A job is one pass:
 
-1. reads the movies and episodes that the Jellyfin user `JELLYFIN_USER` has
+1. read the movies and episodes that the Jellyfin user `JELLYFIN_USER` has
    marked as played;
-2. finds the ones whose file is larger than `MOVIE_MIN_GB` or `EPISODE_MIN_GB`;
-3. starts a search on the compact profile for each of them.
+2. find the ones whose file is larger than `MOVIE_MIN_GB` or `EPISODE_MIN_GB`;
+3. start a search on the compact profile for each of them, or, in a **dry
+   run**, only list them.
+
+Jobs wait in a queue in the database and run one at a time, in the order they
+were queued. You queue a job from the dashboard and choose dry run or real for
+each one. A schedule also queues a real job every 6 hours; change the interval
+on the dashboard, or set it to 0 to turn the schedule off. The first scheduled
+job comes one interval after jellyseen starts, so you have time for a dry run
+first. Each job has a page that lists the files it found and what happened to
+them since.
 
 Radarr and Sonarr then download the compact release and replace the large file
 as a normal quality upgrade. The compact profile must rank the qualities you
@@ -30,12 +39,12 @@ is not an upgrade.
 | Search | That movie only. | Only the watched episodes. |
 | After the replacement | Nothing else to do. | The episode is unmonitored, so Sonarr does not upgrade it back to the original profile. |
 
-A search ends as **replaced** when a new file arrives, or as **no release** when
-the search finishes with nothing queued, or after `SEARCH_TIMEOUT`. A download
-that is still in the queue is always waited for. Items with no release are
-tried again after `RETRY_AFTER`. Between full runs, a check every 15 minutes
-follows the searches in progress, so a series gets its original profile back
-soon after its download.
+A check every 15 minutes follows the searches in progress. A search ends as
+**replaced** when a new file arrives, or as **no release** when the search
+finishes with nothing queued, or after `SEARCH_TIMEOUT`. A download that is
+still in the queue is always waited for. Items with no release are tried
+again after `RETRY_AFTER`. A job and the check hold the same lock in the
+database, so they never change Sonarr or Radarr at the same time.
 
 Items whose movie or series is already on the compact profile are skipped: you
 chose that profile, so the file is as small as it gets.
@@ -46,13 +55,8 @@ chose that profile, so the file is as small as it gets.
   `SEARCH_TIMEOUT`), a new episode of that series that airs in that window is
   also grabbed on the compact profile.
 - Only one Jellyfin user counts as "watched".
-
-## Dry run
-
-`DRY_RUN` is **on by default**. jellyseen then only reads from Jellyfin, Sonarr
-and Radarr, and lists the files it would replace as candidates on the
-dashboard. When the list looks right, set `DRY_RUN=false`: the next run acts on
-the candidates.
+- jellyseen runs as a single instance: at startup it marks the jobs left
+  running as failed and clears the locks.
 
 ## Configuration
 
@@ -68,10 +72,8 @@ All settings come from the environment.
 | `SONARR_PROFILE`, `RADARR_PROFILE` | `Compact 1080p` | Name of the compact quality profile |
 | `EPISODE_MIN_GB` | `3` | Episodes at or above this size are replaced |
 | `MOVIE_MIN_GB` | `10` | Movies at or above this size are replaced |
-| `INTERVAL` | `6h` | Time between full runs |
 | `SEARCH_TIMEOUT` | `24h` | Give up on a search after this long |
 | `RETRY_AFTER` | `168h` | Search again for an item that had no release |
-| `DRY_RUN` | `true` | Only list candidates, change nothing |
 | `ADDR` | `:8080` | Listen address of the dashboard |
 | `DB_PATH` | `jellyseen.db` | SQLite database file |
 
@@ -109,8 +111,9 @@ Layout:
 
 | Path | Contents |
 |---|---|
-| `cmd/jellyseen` | Entry point and scheduler |
-| `internal/compact` | The replacement logic |
+| `cmd/jellyseen` | Entry point |
+| `internal/compact` | The replacement logic (one pass, and the follow-up check) |
+| `internal/jobs` | Job queue, lock, schedule and worker |
 | `internal/jellyfin`, `internal/arr` | API clients |
 | `internal/store`, `db/` | sqlc queries and goose migrations |
 | `internal/web`, `internal/view` | Dashboard handlers and templ views |

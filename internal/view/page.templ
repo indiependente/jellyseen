@@ -7,17 +7,16 @@ import (
 	"github.com/indiependente/jellyseen/internal/store"
 )
 
-// Dashboard holds what the page shows.
+// Dashboard holds what the main page shows.
 type Dashboard struct {
-	Stats   store.StatsRow
-	Items   []store.Item
-	DryRun  bool
-	LastRun time.Time
-	LastErr string
-	Message string
+	Stats    store.StatsRow
+	Items    []store.Item
+	Jobs     []store.Job
+	Interval time.Duration
+	Message  string
 }
 
-templ Page(d Dashboard) {
+templ layout() {
 	<!DOCTYPE html>
 	<html lang="en">
 		<head>
@@ -29,101 +28,209 @@ templ Page(d Dashboard) {
 		</head>
 		<body class="min-h-screen bg-base-200">
 			<header class="navbar bg-base-100 shadow-sm px-4">
-				<div class="flex-1 items-baseline gap-3">
+				<a href="/" class="flex-1 items-baseline gap-3">
 					<span class="text-xl font-semibold">jellyseen</span>
 					<span class="text-sm opacity-60 hidden sm:inline">watched it, shrink it</span>
-				</div>
-				<button
-					class="btn btn-primary btn-sm"
-					hx-post="/run"
-					hx-target="#panel"
-					hx-disabled-elt="this"
-					hx-indicator="#spinner"
-				>
-					<span id="spinner" class="loading loading-spinner loading-xs htmx-indicator"></span>
-					Run now
-				</button>
+				</a>
 			</header>
 			<main class="max-w-5xl mx-auto p-4 space-y-4">
-				if d.DryRun {
-					<div role="alert" class="alert alert-info alert-soft">
-						<span>Dry run: jellyseen lists what it would replace and changes nothing. Set <code>DRY_RUN=false</code> to act on the candidates.</span>
-					</div>
-				}
-				<div id="panel" hx-get="/panel" hx-trigger="every 30s">
-					@Panel(d)
-				</div>
+				{ children... }
 			</main>
 		</body>
 	</html>
 }
 
-templ Panel(d Dashboard) {
-	if d.Message != "" {
-		<div role="alert" class="alert alert-soft mb-4"><span>{ d.Message }</span></div>
+templ Page(d Dashboard) {
+	@layout() {
+		<div id="main" class="space-y-4">
+			@Main(d)
+		</div>
 	}
-	<div class="stats stats-vertical sm:stats-horizontal shadow w-full bg-base-100">
-		<div class="stat">
-			<div class="stat-title">Space saved</div>
-			<div class="stat-value text-primary">{ GB(d.Stats.SavedBytes) }</div>
-			<div class="stat-desc">{ strconv.FormatInt(d.Stats.Done, 10) } files replaced</div>
-		</div>
-		<div class="stat">
-			<div class="stat-title">Searching</div>
-			<div class="stat-value">{ strconv.FormatInt(d.Stats.Searching, 10) }</div>
-			<div class="stat-desc">waiting for a compact release</div>
-		</div>
-		<div class="stat">
-			<div class="stat-title">No release</div>
-			<div class="stat-value">{ strconv.FormatInt(d.Stats.NoRelease, 10) }</div>
-			<div class="stat-desc">kept the original file</div>
-		</div>
-		if d.DryRun {
-			<div class="stat">
-				<div class="stat-title">Candidates</div>
-				<div class="stat-value text-info">{ strconv.FormatInt(d.Stats.Candidates, 10) }</div>
-				<div class="stat-desc">would be replaced</div>
+}
+
+// Main is the part of the page that the forms replace.
+templ Main(d Dashboard) {
+	if d.Message != "" {
+		<div role="alert" class="alert alert-soft"><span>{ d.Message }</span></div>
+	}
+	<div class="grid gap-4 sm:grid-cols-2">
+		<form class="card bg-base-100 shadow" hx-post="/jobs" hx-target="#main">
+			<div class="card-body gap-3">
+				<h2 class="card-title text-base">Queue a job</h2>
+				<p class="text-sm opacity-70">A job finds the watched files over the size limit and searches a compact release for each. A dry run only lists them.</p>
+				<label class="label cursor-pointer gap-2">
+					<input type="checkbox" name="dry_run" class="checkbox checkbox-sm checkbox-info" checked/>
+					Dry run
+				</label>
+				<div class="card-actions justify-end">
+					<button class="btn btn-primary btn-sm">Queue job</button>
+				</div>
 			</div>
-		}
+		</form>
+		<form class="card bg-base-100 shadow" hx-post="/schedule" hx-target="#main">
+			<div class="card-body gap-3">
+				<h2 class="card-title text-base">Schedule</h2>
+				<p class="text-sm opacity-70">Queue a real job every few hours. 0 turns the schedule off.</p>
+				<label class="input input-sm w-40">
+					<input type="number" name="interval_hours" min="0" step="0.5" value={ Hours(d.Interval) } required/>
+					<span class="label">hours</span>
+				</label>
+				<div class="card-actions justify-end">
+					<button class="btn btn-sm">Save</button>
+				</div>
+			</div>
+		</form>
 	</div>
-	<p class="text-sm opacity-60 my-3">
-		if d.LastRun.IsZero() {
-			No run yet.
-		} else {
-			Last run { Ago(d.LastRun.Unix()) }.
-		}
-		if d.LastErr != "" {
-			<span class="text-error">{ d.LastErr }</span>
-		}
-	</p>
-	<div class="overflow-x-auto rounded-box bg-base-100 shadow">
-		<table class="table table-zebra">
-			<thead>
-				<tr><th>Title</th><th>State</th><th class="text-right">Before</th><th class="text-right">After</th><th>Updated</th></tr>
-			</thead>
-			<tbody>
-				for _, it := range d.Items {
-					<tr>
-						<td>
-							<div class="font-medium">{ it.Title }</div>
-							if it.Reason != "" {
-								<div class="text-xs opacity-60">{ it.Reason }</div>
-							}
-						</td>
-						<td><span class={ "badge badge-sm whitespace-nowrap", stateBadges[it.State] }>{ stateLabels[it.State] }</span></td>
-						<td class="text-right tabular-nums">{ GB(it.OldSize) }</td>
-						<td class="text-right tabular-nums">
-							if it.NewSize > 0 {
-								{ GB(it.NewSize) }
-							}
-						</td>
-						<td class="whitespace-nowrap opacity-70">{ Ago(it.UpdatedAt) }</td>
-					</tr>
-				}
-				if len(d.Items) == 0 {
-					<tr><td colspan="5" class="text-center opacity-60 py-8">Nothing yet. Watch something big.</td></tr>
-				}
-			</tbody>
-		</table>
+	<div id="live" hx-get="/live" hx-trigger="every 5s">
+		@Live(d)
 	</div>
+}
+
+// Live is the part of the page that refreshes on its own.
+templ Live(d Dashboard) {
+	<div class="space-y-4">
+		<div class="stats stats-vertical sm:stats-horizontal shadow w-full bg-base-100">
+			<div class="stat">
+				<div class="stat-title">Space saved</div>
+				<div class="stat-value text-primary">{ GB(d.Stats.SavedBytes) }</div>
+				<div class="stat-desc">{ count(d.Stats.Done) } files replaced</div>
+			</div>
+			<div class="stat">
+				<div class="stat-title">Searching</div>
+				<div class="stat-value">{ count(d.Stats.Searching) }</div>
+				<div class="stat-desc">waiting for a compact release</div>
+			</div>
+			<div class="stat">
+				<div class="stat-title">No release</div>
+				<div class="stat-value">{ count(d.Stats.NoRelease) }</div>
+				<div class="stat-desc">kept the original file</div>
+			</div>
+		</div>
+		<section>
+			<h2 class="font-semibold mb-2">Jobs</h2>
+			<div class="overflow-x-auto rounded-box bg-base-100 shadow">
+				<table class="table table-sm">
+					<thead>
+						<tr><th>#</th><th>Mode</th><th>State</th><th class="text-right">Found</th><th class="text-right">Searched</th><th>Queued</th><th>Took</th></tr>
+					</thead>
+					<tbody>
+						for _, j := range d.Jobs {
+							<tr class="hover:bg-base-200">
+								<td><a class="link" href={ templ.SafeURL("/jobs/" + strconv.FormatInt(j.ID, 10)) }>{ count(j.ID) }</a></td>
+								<td class="whitespace-nowrap">
+									if j.DryRun == 1 {
+										<span class="badge badge-sm badge-info badge-outline">Dry run</span>
+									} else {
+										<span class="badge badge-sm badge-primary badge-outline">Real</span>
+									}
+									if j.Trigger == "schedule" {
+										<span class="text-xs opacity-60 ml-1">scheduled</span>
+									}
+								</td>
+								<td>
+									<span class={ "badge badge-sm", badges[j.State] }>{ jobLabel(j.State) }</span>
+									if j.Error != "" {
+										<div class="text-xs text-error max-w-xs truncate" title={ j.Error }>{ j.Error }</div>
+									}
+								</td>
+								<td class="text-right tabular-nums">{ count(j.Found) }</td>
+								<td class="text-right tabular-nums">{ count(j.Searched) }</td>
+								<td class="whitespace-nowrap opacity-70">{ Ago(j.CreatedAt) }</td>
+								<td class="whitespace-nowrap opacity-70">{ Took(j.StartedAt, j.FinishedAt) }</td>
+							</tr>
+						}
+						if len(d.Jobs) == 0 {
+							<tr><td colspan="7" class="text-center opacity-60 py-6">No jobs yet. Queue a dry run to see what jellyseen would replace.</td></tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		</section>
+		<section>
+			<h2 class="font-semibold mb-2">Files</h2>
+			<div class="overflow-x-auto rounded-box bg-base-100 shadow">
+				<table class="table table-sm table-zebra">
+					<thead>
+						<tr><th>Title</th><th>State</th><th class="text-right">Before</th><th class="text-right">After</th><th>Updated</th></tr>
+					</thead>
+					<tbody>
+						for _, it := range d.Items {
+							<tr>
+								<td>
+									<div class="font-medium">{ it.Title }</div>
+									if it.Reason != "" {
+										<div class="text-xs opacity-60">{ it.Reason }</div>
+									}
+								</td>
+								<td><span class={ "badge badge-sm whitespace-nowrap", badges[it.State] }>{ labels[it.State] }</span></td>
+								<td class="text-right tabular-nums">{ GB(it.OldSize) }</td>
+								<td class="text-right tabular-nums">
+									if it.NewSize > 0 {
+										{ GB(it.NewSize) }
+									}
+								</td>
+								<td class="whitespace-nowrap opacity-70">{ Ago(it.UpdatedAt) }</td>
+							</tr>
+						}
+						if len(d.Items) == 0 {
+							<tr><td colspan="5" class="text-center opacity-60 py-6">No file replaced or searched yet.</td></tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		</section>
+	</div>
+}
+
+templ JobPage(j store.Job, items []store.ListJobItemsRow) {
+	@layout() {
+		<div class="flex flex-wrap items-center gap-3">
+			<a href="/" class="btn btn-ghost btn-sm">Back</a>
+			<h1 class="text-xl font-semibold">Job { count(j.ID) }</h1>
+			if j.DryRun == 1 {
+				<span class="badge badge-info badge-outline">Dry run</span>
+			} else {
+				<span class="badge badge-primary badge-outline">Real</span>
+			}
+			<span class={ "badge", badges[j.State] }>{ jobLabel(j.State) }</span>
+			<span class="text-sm opacity-60">
+				{ j.Trigger }, queued { Ago(j.CreatedAt) }
+				if d := Took(j.StartedAt, j.FinishedAt); d != "" {
+					, took { d }
+				}
+			</span>
+		</div>
+		if j.Error != "" {
+			<div role="alert" class="alert alert-error alert-soft"><span>{ j.Error }</span></div>
+		}
+		<div class="overflow-x-auto rounded-box bg-base-100 shadow">
+			<table class="table table-sm table-zebra">
+				<thead>
+					<tr><th>Title</th><th>This job</th><th>Now</th><th class="text-right">Before</th><th class="text-right">After</th></tr>
+				</thead>
+				<tbody>
+					for _, it := range items {
+						<tr>
+							<td class="font-medium">{ it.Title }</td>
+							<td><span class={ "badge badge-sm whitespace-nowrap", badges[it.Action] }>{ labels[it.Action] }</span></td>
+							<td>
+								if it.CurrentState != "" {
+									<span class={ "badge badge-sm whitespace-nowrap", badges[it.CurrentState] }>{ labels[it.CurrentState] }</span>
+								}
+							</td>
+							<td class="text-right tabular-nums">{ GB(it.OldSize) }</td>
+							<td class="text-right tabular-nums">
+								if it.NewSize > 0 {
+									{ GB(it.NewSize) }
+								}
+							</td>
+						</tr>
+					}
+					if len(items) == 0 {
+						<tr><td colspan="5" class="text-center opacity-60 py-6">This job found no watched file over the size limit.</td></tr>
+					}
+				</tbody>
+			</table>
+		</div>
+	}
 }

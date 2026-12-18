@@ -3,37 +3,42 @@ package web
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/a-h/templ"
 
 	"github.com/indiependente/jellyseen/assets"
-	"github.com/indiependente/jellyseen/internal/compact"
 	"github.com/indiependente/jellyseen/internal/store"
 	"github.com/indiependente/jellyseen/internal/view"
 )
 
-// Runner is the part of compact.Runner the dashboard uses.
-type Runner interface {
-	Run(ctx context.Context) error
-	DryRun() bool
-	Last() compact.Report
+// Jobs is the part of jobs.Worker the dashboard uses.
+type Jobs interface {
+	Enqueue(ctx context.Context, dry bool, trigger string) (int64, error)
+	Interval(ctx context.Context) (time.Duration, error)
+	SetInterval(ctx context.Context, d time.Duration) error
 }
 
 type server struct {
-	q      *store.Queries
-	runner Runner
+	q    *store.Queries
+	jobs Jobs
 }
 
 // New returns the HTTP handler for the dashboard.
-func New(q *store.Queries, runner Runner) http.Handler {
-	s := &server{q: q, runner: runner}
+func New(q *store.Queries, jobs Jobs) http.Handler {
+	s := &server{q: q, jobs: jobs}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.page)
-	mux.HandleFunc("GET /panel", s.panel)
-	mux.HandleFunc("POST /run", s.run)
+	mux.HandleFunc("GET /live", s.live)
+	mux.HandleFunc("POST /jobs", s.queue)
+	mux.HandleFunc("POST /schedule", s.schedule)
+	mux.HandleFunc("GET /jobs/{id}", s.job)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(assets.Static())))
 
@@ -49,20 +54,22 @@ func (s *server) dashboard(ctx context.Context, msg string) (view.Dashboard, err
 	if err != nil {
 		return view.Dashboard{}, err
 	}
-	last := s.runner.Last()
-	d := view.Dashboard{Stats: stats, Items: items, DryRun: s.runner.DryRun(), LastRun: last.At, Message: msg}
-	if last.Err != nil {
-		d.LastErr = last.Err.Error()
+	jobs, err := s.q.ListJobs(ctx, 20)
+	if err != nil {
+		return view.Dashboard{}, err
+	}
+	every, err := s.jobs.Interval(ctx)
+	if err != nil {
+		return view.Dashboard{}, err
 	}
 
-	return d, nil
+	return view.Dashboard{Stats: stats, Items: items, Jobs: jobs, Interval: every, Message: msg}, nil
 }
 
 func (s *server) render(w http.ResponseWriter, r *http.Request, msg string, comp func(view.Dashboard) templ.Component) {
 	d, err := s.dashboard(r.Context(), msg)
 	if err != nil {
-		slog.Error("load dashboard", "err", err)
-		http.Error(w, "cannot load the dashboard", http.StatusInternalServerError)
+		fail(w, "load the dashboard", err)
 
 		return
 	}
@@ -71,26 +78,96 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, msg string, comp
 	}
 }
 
-func (s *server) page(w http.ResponseWriter, r *http.Request)  { s.render(w, r, "", view.Page) }
-func (s *server) panel(w http.ResponseWriter, r *http.Request) { s.render(w, r, "", view.Panel) }
+func fail(w http.ResponseWriter, what string, err error) {
+	slog.Error(what, "err", err)
+	http.Error(w, "cannot "+what, http.StatusInternalServerError)
+}
 
-// run starts a pass and returns the refreshed panel. Only htmx can send the
-// HX-Request header cross-origin after a CORS preflight, which this server
-// never allows, so the header check stops cross-site form posts.
-func (s *server) run(w http.ResponseWriter, r *http.Request) {
+func (s *server) page(w http.ResponseWriter, r *http.Request) { s.render(w, r, "", view.Page) }
+func (s *server) live(w http.ResponseWriter, r *http.Request) { s.render(w, r, "", view.Live) }
+
+// fromHTMX reports whether the request came from the dashboard. A browser
+// sends the HX-Request header cross-origin only after a CORS preflight, which
+// this server never allows, so the check stops cross-site form posts.
+func fromHTMX(w http.ResponseWriter, r *http.Request) bool {
 	if r.Header.Get("HX-Request") != "true" {
 		http.Error(w, "forbidden", http.StatusForbidden)
+
+		return false
+	}
+
+	return true
+}
+
+// queue adds a manual job. An unchecked dry-run box sends no value.
+func (s *server) queue(w http.ResponseWriter, r *http.Request) {
+	if !fromHTMX(w, r) {
+		return
+	}
+	dry := r.FormValue("dry_run") == "on"
+	id, err := s.jobs.Enqueue(r.Context(), dry, "manual")
+	if err != nil {
+		fail(w, "queue the job", err)
 
 		return
 	}
 
-	msg := "Run finished."
-	err := s.runner.Run(context.WithoutCancel(r.Context()))
-	switch {
-	case errors.Is(err, compact.ErrBusy):
-		msg = "A run is already in progress."
-	case err != nil:
-		msg = "Run finished with errors: " + err.Error()
+	mode := "real"
+	if dry {
+		mode = "dry-run"
 	}
-	s.render(w, r, msg, view.Panel)
+	s.render(w, r, fmt.Sprintf("Queued %s job #%d.", mode, id), view.Main)
+}
+
+func (s *server) schedule(w http.ResponseWriter, r *http.Request) {
+	if !fromHTMX(w, r) {
+		return
+	}
+	hours, err := strconv.ParseFloat(r.FormValue("interval_hours"), 64)
+	if err != nil || hours < 0 {
+		http.Error(w, "the interval must be a number of hours, 0 or more", http.StatusBadRequest)
+
+		return
+	}
+	every := time.Duration(hours * float64(time.Hour))
+	if err := s.jobs.SetInterval(r.Context(), every); err != nil {
+		fail(w, "save the schedule", err)
+
+		return
+	}
+
+	msg := "Schedule off: jobs run only when you queue them."
+	if every > 0 {
+		msg = "Saved: a real job is queued every " + view.Hours(every) + " hours."
+	}
+	s.render(w, r, msg, view.Main)
+}
+
+func (s *server) job(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.NotFound(w, r)
+
+		return
+	}
+	j, err := s.q.GetJob(r.Context(), id)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.NotFound(w, r)
+
+		return
+	}
+	if err != nil {
+		fail(w, "load the job", err)
+
+		return
+	}
+	items, err := s.q.ListJobItems(r.Context(), id)
+	if err != nil {
+		fail(w, "load the job", err)
+
+		return
+	}
+	if err := view.JobPage(j, items).Render(r.Context(), w); err != nil {
+		slog.Error("render", "err", err)
+	}
 }

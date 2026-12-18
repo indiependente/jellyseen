@@ -2,7 +2,6 @@ package compact
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -123,6 +122,8 @@ type harness struct {
 	mv    *fakeArr
 	q     *store.Queries
 	clock time.Time
+	dry   bool
+	last  Result
 }
 
 func newHarness(t *testing.T, watched []jellyfin.Item, dryRun bool) *harness {
@@ -139,21 +140,23 @@ func newHarness(t *testing.T, watched []jellyfin.Item, dryRun bool) *harness {
 		MovieProfileID:  mvCompact,
 		EpisodeMinBytes: 3 * gb,
 		MovieMinBytes:   10 * gb,
-		DryRun:          dryRun,
 		Timeout:         24 * time.Hour,
 		Grace:           15 * time.Minute,
 		RetryAfter:      7 * 24 * time.Hour,
 	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	h.r.now = func() time.Time { return h.clock }
+	h.dry = dryRun
 
 	return h
 }
 
 func (h *harness) run(t *testing.T) {
 	t.Helper()
-	if err := h.r.Run(t.Context()); err != nil {
+	res, err := h.r.Run(t.Context(), h.dry)
+	if err != nil {
 		t.Fatal(err)
 	}
+	h.last = res
 }
 
 func (h *harness) state(t *testing.T, id string) store.Item {
@@ -221,7 +224,7 @@ func TestSmallOrCompactMoviesAreSkipped(t *testing.T) {
 	}
 }
 
-func TestDryRunOnlyRecordsCandidates(t *testing.T) {
+func TestDryRunOnlyReportsCandidates(t *testing.T) {
 	h := newHarness(t, []jellyfin.Item{arrival, pilot}, true)
 	h.mv.movies[329865] = &arr.MovieInfo{ID: 3, QualityProfileID: 4, FileID: 30, Size: 20 * gb}
 	withBigEpisode(h)
@@ -231,17 +234,25 @@ func TestDryRunOnlyRecordsCandidates(t *testing.T) {
 	if len(h.mv.searches)+len(h.tv.searches)+len(h.mv.profileSets)+len(h.tv.profileSets) != 0 {
 		t.Fatal("dry run changed Sonarr or Radarr")
 	}
-	for _, id := range []string{"m1", "e1"} {
-		if it := h.state(t, id); it.State != StateCandidate {
-			t.Fatalf("%s state = %s", id, it.State)
-		}
+	want := []Found{
+		{JellyfinID: "m1", Kind: "movie", Title: "Arrival", Size: 20 * gb, Action: ActionCandidate},
+		{JellyfinID: "e1", Kind: "episode", Title: "BB S01E01", Size: 5 * gb, Action: ActionCandidate},
+	}
+	if !slices.Equal(h.last.Found, want) {
+		t.Fatalf("found = %+v", h.last.Found)
+	}
+	if items, _ := h.q.ListRecentItems(t.Context(), 10); len(items) != 0 {
+		t.Fatalf("dry run stored items: %+v", items)
 	}
 
-	// Turning dry run off acts on the candidates.
-	h.r.s.DryRun = false
+	// A real run acts on the same files.
+	h.dry = false
 	h.run(t)
 	if h.state(t, "m1").State != StateSearching || h.state(t, "e1").State != StateSearching {
-		t.Fatal("candidates were not acted on")
+		t.Fatal("real run did not search")
+	}
+	if len(h.last.Found) != 2 || h.last.Found[0].Action != ActionSearching {
+		t.Fatalf("found = %+v", h.last.Found)
 	}
 }
 
@@ -359,16 +370,6 @@ func TestNoReleaseAfterSearchFinishesOrTimeout(t *testing.T) {
 			t.Fatal("did not retry after RetryAfter")
 		}
 	})
-}
-
-func TestBusy(t *testing.T) {
-	h := newHarness(t, nil, false)
-	h.r.mu.Lock()
-	defer h.r.mu.Unlock()
-
-	if err := h.r.Run(t.Context()); !errors.Is(err, ErrBusy) {
-		t.Fatalf("err = %v, want ErrBusy", err)
-	}
 }
 
 func TestCheckOnlyFollowsSearches(t *testing.T) {

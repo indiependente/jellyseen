@@ -15,7 +15,7 @@ func TestLoadDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Addr != ":8080" || c.JellyfinUser != "jellyfin" || c.EpisodeMinGB != 3 || c.MovieMinGB != 10 ||
-		c.Interval != 6*time.Hour || !c.DryRun || c.SonarrProfile != "Compact 1080p" {
+		c.Timeout != 24*time.Hour || c.SonarrProfile != "Compact 1080p" {
 		t.Fatalf("defaults = %+v", c)
 	}
 }

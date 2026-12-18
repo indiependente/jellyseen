@@ -2,6 +2,7 @@ package view
 
 import (
 	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -10,10 +11,15 @@ func GB(b int64) string {
 	return fmt.Sprintf("%.1f GB", float64(b)/1e9)
 }
 
+// Hours formats a duration in hours, for the schedule field.
+func Hours(d time.Duration) string {
+	return strconv.FormatFloat(d.Hours(), 'f', -1, 64)
+}
+
 // Ago formats a unix time relative to now.
 func Ago(unix int64) string {
 	if unix == 0 {
-		return "never"
+		return ""
 	}
 	d := time.Since(time.Unix(unix, 0)).Round(time.Minute)
 	switch {
@@ -28,16 +34,45 @@ func Ago(unix int64) string {
 	return fmt.Sprintf("%dd ago", int(d.Hours()/24))
 }
 
-var stateLabels = map[string]string{
-	"candidate":  "Candidate",
+// Took formats how long a job ran.
+func Took(start, end int64) string {
+	if start == 0 || end == 0 {
+		return ""
+	}
+
+	return (time.Duration(end-start) * time.Second).String()
+}
+
+func count(n int64) string { return strconv.FormatInt(n, 10) }
+
+var labels = map[string]string{
+	// files
 	"searching":  "Searching",
 	"done":       "Replaced",
 	"no_release": "No release",
+	"candidate":  "Candidate",
+	// jobs
+	"queued":  "Queued",
+	"running": "Running",
+	"failed":  "Failed",
 }
 
-var stateBadges = map[string]string{
-	"candidate":  "badge-info",
+var badges = map[string]string{
 	"searching":  "badge-warning",
 	"done":       "badge-success",
 	"no_release": "badge-ghost",
+	"candidate":  "badge-info",
+	"queued":     "badge-ghost",
+	"running":    "badge-warning",
+	"failed":     "badge-error",
+}
+
+// jobLabel names a job state. A finished job reads better as "Done" than as
+// "Replaced".
+func jobLabel(state string) string {
+	if state == "done" {
+		return "Done"
+	}
+
+	return labels[state]
 }
