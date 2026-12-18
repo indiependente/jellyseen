@@ -4,7 +4,8 @@
 // one at a time, in the order they were queued. The work that changes Sonarr
 // and Radarr (a job, or the follow-up check every 15 minutes) holds a lock in
 // the database, so the two never overlap. A schedule queues a real job every
-// interval; the interval is a dashboard setting, and 0 turns it off.
+// interval; the interval is a dashboard setting, and 0 turns it off. The
+// result of each job goes to a Notifier.
 package jobs
 
 import (
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/indiependente/jellyseen/internal/compact"
+	"github.com/indiependente/jellyseen/internal/notify"
 	"github.com/indiependente/jellyseen/internal/store"
 )
 
@@ -57,10 +59,16 @@ type Pass interface {
 	Check(ctx context.Context) error
 }
 
+// Notifier gets the result of each finished job.
+type Notifier interface {
+	JobFinished(ctx context.Context, j notify.Job) error
+}
+
 // Worker queues jobs and runs them one at a time.
 type Worker struct {
 	q       *store.Queries
 	pass    Pass
+	notes   Notifier
 	log     *slog.Logger
 	now     func() time.Time
 	holder  string
@@ -69,12 +77,13 @@ type Worker struct {
 }
 
 // New returns a Worker.
-func New(q *store.Queries, pass Pass, log *slog.Logger) *Worker {
+func New(q *store.Queries, pass Pass, notes Notifier, log *slog.Logger) *Worker {
 	host, _ := os.Hostname()
 
 	return &Worker{
 		q:       q,
 		pass:    pass,
+		notes:   notes,
 		log:     log,
 		now:     time.Now,
 		holder:  fmt.Sprintf("%s/%d", host, os.Getpid()),
@@ -187,10 +196,12 @@ func (w *Worker) RunNext(ctx context.Context) (bool, error) {
 	ctx = context.WithoutCancel(ctx) // record the outcome even on shutdown
 	var errs []error
 	var searched int64
+	files := make([]notify.File, 0, len(res.Found))
 	for _, f := range res.Found {
 		if f.Action == compact.ActionSearching {
 			searched++
 		}
+		files = append(files, notify.File{Title: f.Title, Size: f.Size})
 		errs = append(errs, w.q.AddJobItem(ctx, store.AddJobItemParams{
 			JobID: job.ID, JellyfinID: f.JellyfinID, Kind: f.Kind, Title: f.Title, OldSize: f.Size, Action: f.Action,
 		}))
@@ -204,6 +215,12 @@ func (w *Worker) RunNext(ctx context.Context) (bool, error) {
 		State: state, Error: msg, Found: int64(len(res.Found)), Searched: searched, FinishedAt: w.now().Unix(), ID: job.ID,
 	}))
 	w.log.Info("job finished", "job", job.ID, "state", state, "found", len(res.Found), "searched", searched, "err", msg)
+	// A notification that fails does not change the result of the job.
+	if err := w.notes.JobFinished(ctx, notify.Job{
+		ID: job.ID, DryRun: dry, SourceID: job.SourceJobID, State: state, Error: msg, Files: files,
+	}); err != nil {
+		w.log.Error("notify", "job", job.ID, "err", err)
+	}
 
 	return true, errors.Join(errs...)
 }

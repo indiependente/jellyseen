@@ -12,6 +12,7 @@ import (
 
 	"github.com/indiependente/jellyseen/internal/arr"
 	"github.com/indiependente/jellyseen/internal/jellyfin"
+	"github.com/indiependente/jellyseen/internal/notify"
 	"github.com/indiependente/jellyseen/internal/settings"
 	"github.com/indiependente/jellyseen/internal/store"
 )
@@ -77,11 +78,19 @@ type LibraryTitle struct {
 // Services reads from Jellyfin, Sonarr and Radarr for the settings page and
 // the library page. It never writes.
 type Services struct {
-	hc *http.Client
+	hc       *http.Client
+	telegram notify.Telegram
 }
 
-// NewServices returns the Services that use hc.
-func NewServices(hc *http.Client) Services { return Services{hc: hc} }
+// NewServices returns the Services that use hc and send with telegram.
+func NewServices(hc *http.Client, telegram notify.Telegram) Services {
+	return Services{hc: hc, telegram: telegram}
+}
+
+// TestTelegram sends a test message to the Telegram chat in the settings.
+func (s Services) TestTelegram(ctx context.Context, v settings.Values) error {
+	return s.telegram.Send(ctx, v.TelegramToken, v.TelegramChatID, "jellyseen: this chat now gets the result of each job.")
+}
 
 // Verify reports whether Jellyfin, Sonarr and Radarr accept the settings: the
 // three must answer, and each selected quality profile and user must exist.

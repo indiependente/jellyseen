@@ -111,6 +111,16 @@ templ SettingsForm(d Settings) {
 				</div>
 			</div>
 		</div>
+		<div class="card bg-base-100 shadow">
+			<div class="card-body gap-3">
+				<h2 class="card-title text-base">Telegram</h2>
+				<p class="text-sm opacity-70">jellyseen sends a message to this chat when a job finds files or fails. Create a bot with { "@BotFather" }, and add the bot to the chat, the group or the channel. A save with new values sends a test message. Leave the chat ID empty to send nothing.</p>
+				<div class="grid gap-3 sm:grid-cols-2">
+					@field("Bot token", "telegram_token", "password", "", keyHint(d.Values.TelegramToken))
+					@field("Chat ID", "telegram_chat", "text", d.Values.TelegramChatID, "for example: -1001234567890 or @mychannel")
+				</div>
+			</div>
+		</div>
 		<div class="flex justify-end">
 			<button class="btn btn-primary btn-sm">Check and save</button>
 		</div>

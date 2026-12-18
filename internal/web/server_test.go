@@ -26,8 +26,16 @@ import (
 // fakeServices stands in for Jellyfin, Sonarr and Radarr. It has two users,
 // two quality profiles in each app and two titles.
 type fakeServices struct {
-	verifyErr error
-	verified  settings.Values
+	verifyErr   error
+	verified    settings.Values
+	telegramErr error
+	tested      []string // the chat of each Telegram test message
+}
+
+func (f *fakeServices) TestTelegram(_ context.Context, v settings.Values) error {
+	f.tested = append(f.tested, v.TelegramChatID)
+
+	return f.telegramErr
 }
 
 func (f *fakeServices) Verify(_ context.Context, v settings.Values) error {
@@ -483,5 +491,48 @@ func TestLibraryBeforeSetupOpensSettings(t *testing.T) {
 	h, _, _ := newBareServer(t, &fakeServices{})
 	if rec := do(t, h, http.MethodGet, "/library", nil, false); rec.Code != http.StatusSeeOther {
 		t.Fatalf("code %d", rec.Code)
+	}
+}
+
+func TestTelegramSettings(t *testing.T) {
+	svc := &fakeServices{}
+	h, q, _ := newBareServer(t, svc)
+	form := settingsForm()
+	form.Set("telegram_token", "bot-secret")
+	form.Set("telegram_chat", "-100")
+
+	// The first save sends a test message.
+	body := do(t, h, http.MethodPost, "/settings", form, true).Body.String()
+	if got := loadSettings(t, q); got.TelegramToken != "bot-secret" || got.TelegramChatID != "-100" {
+		t.Fatalf("saved %+v", got)
+	}
+	if !slices.Equal(svc.tested, []string{"-100"}) || !strings.Contains(body, "test message") {
+		t.Fatalf("tested %v, body %s", svc.tested, body)
+	}
+	if strings.Contains(body, "bot-secret") {
+		t.Fatal("page shows the stored bot token")
+	}
+
+	// An empty token field keeps the token, and no change sends no message.
+	form.Set("telegram_token", "")
+	do(t, h, http.MethodPost, "/settings", form, true)
+	if got := loadSettings(t, q); got.TelegramToken != "bot-secret" || len(svc.tested) != 1 {
+		t.Fatalf("saved %+v, tested %v", got, svc.tested)
+	}
+
+	// A new chat that Telegram refuses is not saved.
+	svc.telegramErr = errors.New("telegram: Bad Request: chat not found")
+	form.Set("telegram_chat", "-200")
+	body = do(t, h, http.MethodPost, "/settings", form, true).Body.String()
+	if got := loadSettings(t, q); got.TelegramChatID != "-100" || !strings.Contains(body, "chat not found") {
+		t.Fatalf("saved %+v, body %s", got, body)
+	}
+
+	// An empty chat turns Telegram off and removes the token.
+	svc.telegramErr = nil
+	form.Set("telegram_chat", "")
+	do(t, h, http.MethodPost, "/settings", form, true)
+	if got := loadSettings(t, q); got.TelegramOn() || got.TelegramToken != "" || len(svc.tested) != 2 {
+		t.Fatalf("saved %+v, tested %v", got, svc.tested)
 	}
 }

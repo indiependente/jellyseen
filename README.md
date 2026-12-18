@@ -79,6 +79,17 @@ with that name to a movie in Radarr or to a series in Sonarr. jellyseen never
 replaces a title that has the tag, and the library shows it as "Skipped".
 A search that started before you added the tag still finishes.
 
+### Telegram messages
+
+jellyseen can send the result of each job to a Telegram chat, a group or a
+channel. Create a bot with [@BotFather](https://t.me/BotFather), add the bot
+to the chat (in a channel, as an administrator that can post), and enter the
+bot token and the chat ID on the settings page. A save with new values sends
+a test message, and the values are not saved if Telegram refuses it.
+
+A message goes out when a scan finds files, when a job starts searches, and
+when a job fails. A job that finds nothing sends nothing.
+
 ### Known limits
 
 - While a series is on the compact profile (usually minutes, at most
@@ -110,6 +121,7 @@ restart is necessary.
 | Give up on a search after | 24 hours | The search timeout |
 | Search again after no release | 168 hours | The retry time for an item that had no release |
 | Skip tag | none | A Radarr and Sonarr tag: a movie or a series with this tag is never replaced |
+| Telegram bot token and chat ID | none | Where jellyseen sends the result of each job. Both empty: no message |
 
 The settings are stored in the database, API keys included. The page does not
 show a stored key: leave a key field empty to keep the stored key. A job that
@@ -180,6 +192,7 @@ Layout:
 | `internal/jobs` | Job queue, lock, schedule and worker |
 | `internal/jellyfin`, `internal/arr` | API clients |
 | `internal/settings` | The settings that the settings page stores |
+| `internal/notify` | The Telegram message with the result of a job |
 | `internal/store`, `db/` | sqlc queries and goose migrations |
 | `internal/web`, `internal/view` | Dashboard handlers and templ views |
 | `assets/` | Tailwind input, compiled CSS, `app.js` and htmx, embedded in the binary |

@@ -17,6 +17,7 @@ import (
 	"github.com/indiependente/jellyseen/internal/compact"
 	"github.com/indiependente/jellyseen/internal/config"
 	"github.com/indiependente/jellyseen/internal/jobs"
+	"github.com/indiependente/jellyseen/internal/notify"
 	"github.com/indiependente/jellyseen/internal/store"
 	"github.com/indiependente/jellyseen/internal/web"
 )
@@ -47,7 +48,8 @@ func run(log *slog.Logger) error {
 
 	hc := &http.Client{Timeout: 60 * time.Second}
 	q := store.New(conn)
-	worker := jobs.New(q, compact.NewConfigured(q, hc, log), log)
+	telegram := notify.Telegram{HC: hc, Base: notify.TelegramAPI}
+	worker := jobs.New(q, compact.NewConfigured(q, hc, log), notify.Jobs{Q: q, Telegram: telegram}, log)
 	if err := worker.Recover(ctx); err != nil {
 		return fmt.Errorf("recover jobs: %w", err)
 	}
@@ -55,7 +57,7 @@ func run(log *slog.Logger) error {
 
 	go worker.Start(ctx)
 
-	srv := &http.Server{Addr: cfg.Addr, Handler: web.New(q, worker, compact.NewServices(hc)), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: cfg.Addr, Handler: web.New(q, worker, compact.NewServices(hc, telegram)), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)

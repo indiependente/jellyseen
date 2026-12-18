@@ -6,11 +6,13 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/indiependente/jellyseen/internal/compact"
+	"github.com/indiependente/jellyseen/internal/notify"
 	"github.com/indiependente/jellyseen/internal/store"
 )
 
@@ -35,7 +37,20 @@ func (f *fakePass) Check(context.Context) error {
 	return nil
 }
 
+// fakeNotifier records the results it gets, and can fail.
+type fakeNotifier struct {
+	jobs []notify.Job
+	err  error
+}
+
+func (f *fakeNotifier) JobFinished(_ context.Context, j notify.Job) error {
+	f.jobs = append(f.jobs, j)
+
+	return f.err
+}
+
 type harness struct {
+	notes *fakeNotifier
 	w     *Worker
 	q     *store.Queries
 	pass  *fakePass
@@ -50,8 +65,8 @@ func newHarness(t *testing.T) *harness {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
-	h := &harness{q: store.New(conn), pass: &fakePass{}, clock: time.Unix(1_800_000_000, 0)}
-	h.w = New(h.q, h.pass, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h := &harness{q: store.New(conn), pass: &fakePass{}, notes: &fakeNotifier{}, clock: time.Unix(1_800_000_000, 0)}
+	h.w = New(h.q, h.pass, h.notes, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	h.w.now = func() time.Time { return h.clock }
 	h.w.started = h.clock
 
@@ -284,5 +299,37 @@ func TestApplyNeedsAFinishedScan(t *testing.T) {
 		if _, err := h.w.Apply(ctx, id); !errors.Is(err, ErrNotApplicable) {
 			t.Errorf("job %d: err = %v", id, err)
 		}
+	}
+}
+
+func TestEachFinishedJobIsNotified(t *testing.T) {
+	h := newHarness(t)
+	ctx := t.Context()
+	h.pass.found = []compact.Found{{JellyfinID: "m1", Kind: "movie", Title: "Arrival", Size: 20e9, Action: compact.ActionCandidate}}
+
+	scan, _ := h.w.Enqueue(ctx, true, Manual, 0)
+	if _, err := h.w.RunNext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	apply, err := h.w.Apply(ctx, scan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.pass.err = errors.New("sonarr: 500")
+	// A notification that fails must not fail the job.
+	h.notes.err = errors.New("telegram: chat not found")
+	if _, err := h.w.RunNext(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []notify.Job{
+		{ID: scan, DryRun: true, State: StateDone, Files: []notify.File{{Title: "Arrival", Size: 20e9}}},
+		{ID: apply, SourceID: scan, State: StateFailed, Error: "sonarr: 500", Files: []notify.File{{Title: "Arrival", Size: 20e9}}},
+	}
+	if !reflect.DeepEqual(h.notes.jobs, want) {
+		t.Fatalf("notified %+v\nwant %+v", h.notes.jobs, want)
+	}
+	if j := h.job(t, apply); j.State != StateFailed || j.Error != "sonarr: 500" {
+		t.Fatalf("job = %+v", j)
 	}
 }

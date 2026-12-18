@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/indiependente/jellyseen/internal/arr"
+	"github.com/indiependente/jellyseen/internal/notify"
 	"github.com/indiependente/jellyseen/internal/settings"
 	"github.com/indiependente/jellyseen/internal/store"
 )
@@ -106,7 +107,7 @@ func TestConfiguredUsesSavedSettings(t *testing.T) {
 
 func TestServices(t *testing.T) {
 	v, _ := configuredSettings(t)
-	svc := NewServices(http.DefaultClient)
+	svc := NewServices(http.DefaultClient, notify.Telegram{})
 
 	if err := svc.Verify(t.Context(), v); err != nil {
 		t.Fatalf("valid settings: %v", err)

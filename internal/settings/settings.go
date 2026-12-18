@@ -43,7 +43,15 @@ type Values struct {
 	// SkipTag is the label of a Radarr and Sonarr tag. A movie or a series
 	// with this tag is never replaced. Empty: no title is skipped.
 	SkipTag string
+
+	// TelegramToken is the token of a Telegram bot, and TelegramChatID is
+	// the chat that gets the result of each job. Both empty: no message.
+	TelegramToken  string
+	TelegramChatID string
 }
+
+// TelegramOn reports whether the results of the jobs go to Telegram.
+func (v Values) TelegramOn() bool { return v.TelegramToken != "" && v.TelegramChatID != "" }
 
 // Defaults returns the settings of a first launch. The URLs, the keys, the
 // users and the quality profiles are empty.
@@ -111,6 +119,9 @@ func (v Values) Validate() error {
 	}
 	if v.EpisodeMinGB < 0 || v.MovieMinGB < 0 {
 		errs = append(errs, errors.New("a size limit cannot be negative"))
+	}
+	if (v.TelegramToken == "") != (v.TelegramChatID == "") {
+		errs = append(errs, errors.New("the Telegram bot token and the chat ID go together: set the two, or none"))
 	}
 	if v.SearchTimeout <= 0 || v.RetryAfter <= 0 {
 		errs = append(errs, errors.New("the search timeout and the retry time must be more than 0"))

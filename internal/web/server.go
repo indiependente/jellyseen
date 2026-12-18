@@ -40,6 +40,8 @@ type Services interface {
 	// Verify reports whether the three services accept the settings.
 	Verify(ctx context.Context, v settings.Values) error
 	Users(ctx context.Context, v settings.Values) ([]jellyfin.User, error)
+	// TestTelegram sends a test message to the Telegram chat in v.
+	TestTelegram(ctx context.Context, v settings.Values) error
 	// Profiles returns the quality profiles of Sonarr and of Radarr.
 	Profiles(ctx context.Context, v settings.Values) (tv, movies []arr.Profile, err error)
 	Titles(ctx context.Context, v settings.Values) ([]compact.LibraryTitle, error)
@@ -324,6 +326,11 @@ func (s *server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = s.svc.Verify(r.Context(), v)
 	}
+	// New Telegram settings must be able to send before they are saved.
+	newTelegram := v.TelegramOn() && (v.TelegramToken != old.TelegramToken || v.TelegramChatID != old.TelegramChatID)
+	if err == nil && newTelegram {
+		err = s.svc.TestTelegram(r.Context(), v)
+	}
 	if err != nil {
 		s.renderSettings(w, r, view.SettingsForm, view.Settings{Values: v, Error: err.Error()})
 
@@ -335,6 +342,9 @@ func (s *server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg := "Saved. The next job uses these settings."
+	if newTelegram {
+		msg += " The Telegram chat got a test message."
+	}
 	if !v.Configured() {
 		msg = "Saved. Now select the Jellyfin users whose watched items count and the two compact quality profiles, and save again."
 	}
@@ -389,7 +399,12 @@ func parseSettings(r *http.Request, old settings.Values) (settings.Values, error
 		SearchTimeout:   hours("search_timeout_hours", "search timeout"),
 		RetryAfter:      hours("retry_after_hours", "retry time"),
 		// Radarr and Sonarr keep tag labels in lowercase.
-		SkipTag: strings.ToLower(text("skip_tag")),
+		SkipTag:        strings.ToLower(text("skip_tag")),
+		TelegramChatID: text("telegram_chat"),
+	}
+	// An empty chat turns Telegram off, and the token goes with it.
+	if v.TelegramChatID != "" {
+		v.TelegramToken = secret("telegram_token", old.TelegramToken)
 	}
 
 	return v, errors.Join(errs...)

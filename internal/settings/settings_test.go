@@ -70,6 +70,8 @@ func TestValidate(t *testing.T) {
 		"url without host": func(v *Values) { v.RadarrURL = "radarr" },
 		"missing key":      func(v *Values) { v.JellyfinKey = "" },
 		"negative size":    func(v *Values) { v.MovieMinGB = -1 },
+		"telegram no chat": func(v *Values) { v.TelegramToken = "t" },
+		"telegram no bot":  func(v *Values) { v.TelegramChatID = "-100" },
 		"zero timeout":     func(v *Values) { v.SearchTimeout = 0 },
 		"negative retry":   func(v *Values) { v.RetryAfter = -time.Hour },
 	}
