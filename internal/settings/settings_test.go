@@ -24,8 +24,8 @@ func newQueries(t *testing.T) *store.Queries {
 func complete() Values {
 	v := Defaults()
 	v.JellyfinURL, v.JellyfinKey, v.JellyfinUsers = "http://jellyfin:8096", "jk", []string{"u1", "u2"}
-	v.SonarrURL, v.SonarrKey = "http://sonarr:8989", "sk"
-	v.RadarrURL, v.RadarrKey = "http://radarr:7878", "rk"
+	v.SonarrURL, v.SonarrKey, v.SonarrProfileID = "http://sonarr:8989", "sk", 10
+	v.RadarrURL, v.RadarrKey, v.RadarrProfileID = "http://radarr:7878", "rk", 25
 
 	return v
 }
@@ -69,7 +69,6 @@ func TestValidate(t *testing.T) {
 		"missing url":      func(v *Values) { v.SonarrURL = "" },
 		"url without host": func(v *Values) { v.RadarrURL = "radarr" },
 		"missing key":      func(v *Values) { v.JellyfinKey = "" },
-		"missing profile":  func(v *Values) { v.RadarrProfile = "" },
 		"negative size":    func(v *Values) { v.MovieMinGB = -1 },
 		"zero timeout":     func(v *Values) { v.SearchTimeout = 0 },
 		"negative retry":   func(v *Values) { v.RetryAfter = -time.Hour },
@@ -88,14 +87,22 @@ func TestValidate(t *testing.T) {
 	}
 }
 
-func TestConfiguredNeedsAUser(t *testing.T) {
-	v := complete()
-	v.JellyfinUsers = nil
-	if err := v.Validate(); err != nil {
-		t.Fatalf("the connections can be saved before the users are selected: %v", err)
-	}
-	if v.Configured() {
-		t.Fatal("settings with no user must not count as configured")
+func TestConfiguredNeedsAUserAndTheTwoProfiles(t *testing.T) {
+	for name, change := range map[string]func(*Values){
+		"no user":           func(v *Values) { v.JellyfinUsers = nil },
+		"no sonarr profile": func(v *Values) { v.SonarrProfileID = 0 },
+		"no radarr profile": func(v *Values) { v.RadarrProfileID = 0 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := complete()
+			change(&v)
+			if err := v.Validate(); err != nil {
+				t.Fatalf("the connections can be saved first: %v", err)
+			}
+			if v.Configured() {
+				t.Fatal("must not count as configured")
+			}
+		})
 	}
 }
 

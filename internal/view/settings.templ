@@ -2,19 +2,24 @@ package view
 
 import (
 	"slices"
+	"strconv"
 
+	"github.com/indiependente/jellyseen/internal/arr"
 	"github.com/indiependente/jellyseen/internal/jellyfin"
 	"github.com/indiependente/jellyseen/internal/settings"
 )
 
 // Settings holds what the settings page shows. The page never shows a key.
-// Users is empty until the connection to Jellyfin is saved.
+// Users and the profiles are empty until the connections are saved.
 type Settings struct {
 	Values     settings.Values
-	Users      []jellyfin.User
-	UsersError string
-	Message    string
-	Error      string
+	Users         []jellyfin.User
+	UsersError    string
+	TVProfiles    []arr.Profile // of Sonarr
+	MovieProfiles []arr.Profile // of Radarr
+	ProfilesError string
+	Message       string
+	Error         string
 }
 
 templ SettingsPage(d Settings) {
@@ -57,7 +62,7 @@ templ SettingsForm(d Settings) {
 					<h2 class="card-title text-base">Sonarr</h2>
 					@field("URL", "sonarr_url", "url", d.Values.SonarrURL, "http://sonarr:8989")
 					@field("API key", "sonarr_key", "password", "", keyHint(d.Values.SonarrKey))
-					@field("Compact quality profile", "sonarr_profile", "text", d.Values.SonarrProfile, "")
+					@profile("Compact quality profile for TV shows", "sonarr_profile", d.Values.SonarrProfileID, d.TVProfiles, d.ProfilesError)
 				</div>
 			</div>
 			<div class="card bg-base-100 shadow">
@@ -65,7 +70,7 @@ templ SettingsForm(d Settings) {
 					<h2 class="card-title text-base">Radarr</h2>
 					@field("URL", "radarr_url", "url", d.Values.RadarrURL, "http://radarr:7878")
 					@field("API key", "radarr_key", "password", "", keyHint(d.Values.RadarrKey))
-					@field("Compact quality profile", "radarr_profile", "text", d.Values.RadarrProfile, "")
+					@profile("Compact quality profile for movies", "radarr_profile", d.Values.RadarrProfileID, d.MovieProfiles, d.ProfilesError)
 				</div>
 			</div>
 		</div>
@@ -109,6 +114,31 @@ templ field(label, name, kind, value, placeholder string) {
 	<label class="flex flex-col gap-1 text-sm">
 		<span class="opacity-70">{ label }</span>
 		<input class="input input-sm w-full" type={ kind } name={ name } value={ value } placeholder={ placeholder } autocomplete="off"/>
+	</label>
+}
+
+// profile is the list of the quality profiles of one app. Until the
+// connections are saved, it keeps the stored selection in a hidden field.
+templ profile(label, name string, selected int, profiles []arr.Profile, listError string) {
+	<label class="flex flex-col gap-1 text-sm">
+		<span class="opacity-70">{ label }</span>
+		if len(profiles) > 0 {
+			<select class="select select-sm w-full" name={ name }>
+				<option value="">Select a profile</option>
+				for _, p := range profiles {
+					<option value={ strconv.Itoa(p.ID) } selected?={ p.ID == selected }>{ p.Name }</option>
+				}
+			</select>
+		} else {
+			if selected != 0 {
+				<input type="hidden" name={ name } value={ strconv.Itoa(selected) }/>
+			}
+			if listError != "" {
+				<span class="text-error">{ listError }</span>
+			} else {
+				<span>Save the connections to Sonarr and Radarr to select the profile.</span>
+			}
+		}
 	</label>
 }
 

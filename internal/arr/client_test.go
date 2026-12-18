@@ -46,17 +46,14 @@ func newServer(t *testing.T, routes map[string]string) (*recorder, *Client) {
 	return rec, New(srv.URL, "key", srv.Client())
 }
 
-func TestProfileID(t *testing.T) {
+func TestProfiles(t *testing.T) {
 	_, c := newServer(t, map[string]string{
 		"GET /api/v3/qualityprofile": `[{"id":4,"name":"HD-1080p"},{"id":10,"name":"Compact 1080p"}]`,
 	})
 
-	id, err := c.ProfileID(t.Context(), "compact 1080p")
-	if err != nil || id != 10 {
-		t.Fatalf("got %d, %v; want 10", id, err)
-	}
-	if _, err := c.ProfileID(t.Context(), "missing"); err == nil {
-		t.Fatal("want an error for a missing profile")
+	got, err := c.Profiles(t.Context())
+	if err != nil || len(got) != 2 || got[1] != (Profile{ID: 10, Name: "Compact 1080p"}) {
+		t.Fatalf("got %+v, %v", got, err)
 	}
 }
 

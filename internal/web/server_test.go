@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/indiependente/jellyseen/internal/arr"
 	"github.com/indiependente/jellyseen/internal/compact"
 	"github.com/indiependente/jellyseen/internal/jellyfin"
 	"github.com/indiependente/jellyseen/internal/jobs"
@@ -22,8 +23,8 @@ import (
 	"github.com/indiependente/jellyseen/internal/store"
 )
 
-// fakeServices stands in for Jellyfin, Sonarr and Radarr. It has two users
-// and two titles.
+// fakeServices stands in for Jellyfin, Sonarr and Radarr. It has two users,
+// two quality profiles in each app and two titles.
 type fakeServices struct {
 	verifyErr error
 	verified  settings.Values
@@ -37,6 +38,11 @@ func (f *fakeServices) Verify(_ context.Context, v settings.Values) error {
 
 func (f *fakeServices) Users(context.Context, settings.Values) ([]jellyfin.User, error) {
 	return []jellyfin.User{{ID: "u1", Name: "anna"}, {ID: "u2", Name: "bob"}}, nil
+}
+
+func (f *fakeServices) Profiles(context.Context, settings.Values) (tv, movies []arr.Profile, err error) {
+	return []arr.Profile{{ID: 4, Name: "HD-1080p"}, {ID: 10, Name: "Compact TV"}},
+		[]arr.Profile{{ID: 4, Name: "Remux"}, {ID: 25, Name: "Compact Movies"}}, nil
 }
 
 func (f *fakeServices) Titles(context.Context, settings.Values) ([]compact.LibraryTitle, error) {
@@ -91,8 +97,8 @@ func newTestServer(t *testing.T) (http.Handler, *store.Queries, *fakeJobs) {
 	h, q, j := newBareServer(t, &fakeServices{})
 	v := settings.Defaults()
 	v.JellyfinURL, v.JellyfinKey, v.JellyfinUsers = "http://jellyfin:8096", "jellyfin-secret", []string{"u1"}
-	v.SonarrURL, v.SonarrKey = "http://sonarr:8989", "sonarr-secret"
-	v.RadarrURL, v.RadarrKey = "http://radarr:7878", "radarr-secret"
+	v.SonarrURL, v.SonarrKey, v.SonarrProfileID = "http://sonarr:8989", "sonarr-secret", 10
+	v.RadarrURL, v.RadarrKey, v.RadarrProfileID = "http://radarr:7878", "radarr-secret", 25
 	if err := settings.Save(t.Context(), q, v); err != nil {
 		t.Fatal(err)
 	}
@@ -274,8 +280,8 @@ func TestIcon(t *testing.T) {
 func settingsForm() url.Values {
 	return url.Values{
 		"jellyfin_url": {"http://jf:8096"}, "jellyfin_key": {"jk"}, "jellyfin_user": {"u1", "u2"},
-		"sonarr_url": {"http://sonarr:8989"}, "sonarr_key": {"sk"}, "sonarr_profile": {"Small"},
-		"radarr_url": {"http://radarr:7878"}, "radarr_key": {"rk"}, "radarr_profile": {"Tiny"},
+		"sonarr_url": {"http://sonarr:8989"}, "sonarr_key": {"sk"}, "sonarr_profile": {"10"},
+		"radarr_url": {"http://radarr:7878"}, "radarr_key": {"rk"}, "radarr_profile": {"25"},
 		"episode_min_gb": {"2.5"}, "movie_min_gb": {"8"},
 		"search_timeout_hours": {"12"}, "retry_after_hours": {"48"},
 	}
@@ -291,38 +297,47 @@ func loadSettings(t *testing.T, q *store.Queries) settings.Values {
 	return v
 }
 
-func TestFirstLaunchAsksForTheConnectionsThenTheUsers(t *testing.T) {
+func TestFirstLaunchAsksForTheConnectionsThenTheUsersAndProfiles(t *testing.T) {
 	h, q, _ := newBareServer(t, &fakeServices{})
 
 	rec := do(t, h, http.MethodGet, "/", nil, false)
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/settings" {
 		t.Fatalf("code %d, location %q", rec.Code, rec.Header().Get("Location"))
 	}
-	// With no connection there is no list of users yet.
+	// With no connection there is no list of users or of profiles yet.
 	body := do(t, h, http.MethodGet, "/settings", nil, false).Body.String()
-	if !strings.Contains(body, `name="jellyfin_url"`) || strings.Contains(body, `name="jellyfin_user"`) {
+	if !strings.Contains(body, `name="jellyfin_url"`) || strings.Contains(body, `name="jellyfin_user"`) || strings.Contains(body, `name="sonarr_profile"`) {
 		t.Fatalf("first page: %s", body)
 	}
 
-	// Step 1: the connections. The page then lists the users.
+	// Step 1: the connections. The page then lists the users and the profiles.
 	form := settingsForm()
-	form.Del("jellyfin_user")
+	for _, k := range []string{"jellyfin_user", "sonarr_profile", "radarr_profile"} {
+		form.Del(k)
+	}
 	body = do(t, h, http.MethodPost, "/settings", form, true).Body.String()
-	for _, want := range []string{"select the Jellyfin users", `value="u1"`, "anna", `value="u2"`, "bob"} {
+	for _, want := range []string{"select the Jellyfin users", `value="u1"`, "anna", `value="u2"`, "bob", "Compact TV", "Compact Movies"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("after step 1 the page lacks %q", want)
 		}
 	}
 	if loadSettings(t, q).Configured() {
-		t.Fatal("settings with no user must not be complete")
+		t.Fatal("settings with no user and no profile must not be complete")
 	}
 	if rec := do(t, h, http.MethodGet, "/", nil, false); rec.Code != http.StatusSeeOther {
 		t.Fatalf("dashboard before the users are selected: code %d", rec.Code)
 	}
 
-	// Step 2: the users.
+	// The users alone are not enough.
+	form.Set("jellyfin_user", "u1")
+	do(t, h, http.MethodPost, "/settings", form, true)
+	if rec := do(t, h, http.MethodGet, "/", nil, false); rec.Code != http.StatusSeeOther {
+		t.Fatalf("dashboard before the profiles are selected: code %d", rec.Code)
+	}
+
+	// Step 2: the users and the two profiles, one for each app.
 	body = do(t, h, http.MethodPost, "/settings", settingsForm(), true).Body.String()
-	if !strings.Contains(body, `value="u2" checked`) {
+	if !strings.Contains(body, `value="u2" checked`) || !strings.Contains(body, `value="10" selected`) || !strings.Contains(body, `value="25" selected`) {
 		t.Fatalf("after step 2: %s", body)
 	}
 	if rec := do(t, h, http.MethodGet, "/", nil, false); rec.Code != http.StatusOK {
@@ -355,8 +370,8 @@ func TestSaveSettings(t *testing.T) {
 	}
 	want := settings.Values{
 		JellyfinURL: "http://jf:8096", JellyfinKey: "jk", JellyfinUsers: []string{"u1", "u2"},
-		SonarrURL: "http://sonarr:8989", SonarrKey: "sk", SonarrProfile: "Small",
-		RadarrURL: "http://radarr:7878", RadarrKey: "rk", RadarrProfile: "Tiny",
+		SonarrURL: "http://sonarr:8989", SonarrKey: "sk", SonarrProfileID: 10,
+		RadarrURL: "http://radarr:7878", RadarrKey: "rk", RadarrProfileID: 25,
 		EpisodeMinGB: 2.5, MovieMinGB: 8, SearchTimeout: 12 * time.Hour, RetryAfter: 48 * time.Hour,
 	}
 	if got := loadSettings(t, q); !reflect.DeepEqual(got, want) || !reflect.DeepEqual(svc.verified, want) {
@@ -380,6 +395,11 @@ func TestSaveSettingsRejects(t *testing.T) {
 	bad.Set("movie_min_gb", "abc")
 	if rec := do(t, h, http.MethodPost, "/settings", bad, true); !strings.Contains(rec.Body.String(), "must be a number") {
 		t.Fatalf("bad number: body %s", rec.Body.String())
+	}
+	bad = settingsForm()
+	bad.Set("sonarr_profile", "Compact")
+	if rec := do(t, h, http.MethodPost, "/settings", bad, true); !strings.Contains(rec.Body.String(), "Sonarr quality profile") {
+		t.Fatalf("bad profile: body %s", rec.Body.String())
 	}
 	bad = settingsForm()
 	bad.Set("radarr_url", "radarr")
