@@ -57,7 +57,7 @@ type apiItem struct {
 
 // PlayedItems returns every movie and episode the user has marked as played.
 func (c *Client) PlayedItems(ctx context.Context) ([]Item, error) {
-	userID, err := c.userID(ctx)
+	userID, err := c.UserID(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +127,8 @@ func (c *Client) seriesTvdbIDs(ctx context.Context, items []apiItem) (map[string
 	return out, nil
 }
 
-func (c *Client) userID(ctx context.Context) (string, error) {
+// UserID returns the id of the configured user.
+func (c *Client) UserID(ctx context.Context) (string, error) {
 	var users []struct{ ID, Name string }
 	if err := c.get(ctx, "/Users", nil, &users); err != nil {
 		return "", err

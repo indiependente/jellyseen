@@ -1,27 +1,26 @@
 package config
 
-import (
-	"testing"
-	"time"
-)
+import "testing"
 
-func TestLoadDefaults(t *testing.T) {
-	for _, k := range []string{"JELLYFIN_URL", "JELLYFIN_API_KEY", "SONARR_URL", "SONARR_API_KEY", "RADARR_URL", "RADARR_API_KEY"} {
-		t.Setenv(k, "x")
+func TestLoadNeedsNoVariable(t *testing.T) {
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
 	}
+	if c.Addr != ":8080" || c.DBPath != "jellyseen.db" {
+		t.Fatalf("defaults = %+v", c)
+	}
+}
+
+func TestLoadReadsAddrAndDBPath(t *testing.T) {
+	t.Setenv("ADDR", ":9090")
+	t.Setenv("DB_PATH", "/data/x.db")
 
 	c, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Addr != ":8080" || c.JellyfinUser != "jellyfin" || c.EpisodeMinGB != 3 || c.MovieMinGB != 10 ||
-		c.Timeout != 24*time.Hour || c.SonarrProfile != "Compact 1080p" {
-		t.Fatalf("defaults = %+v", c)
-	}
-}
-
-func TestLoadRequiresKeys(t *testing.T) {
-	if _, err := Load(); err == nil {
-		t.Fatal("want an error without the required settings")
+	if c.Addr != ":9090" || c.DBPath != "/data/x.db" {
+		t.Fatalf("got %+v", c)
 	}
 }

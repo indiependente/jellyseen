@@ -35,7 +35,7 @@ jobs:
             os=${target%/*} arch=${target#*/}
             name="jellyseen_${VERSION}_${os}_${arch}"
             CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags="-s -w" -o "dist/$name/jellyseen" ./cmd/jellyseen
-            cp README.md LICENSE .env.example "dist/$name/"
+            cp README.md LICENSE "dist/$name/"
             tar -C dist -czf "dist/$name.tar.gz" "$name"
             rm -r "dist/${name:?}"
           done

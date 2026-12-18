@@ -1,34 +1,13 @@
 // Package config reads the settings from the environment.
 package config
 
-import (
-	"time"
+import "github.com/caarlos0/env/v11"
 
-	"github.com/caarlos0/env/v11"
-)
-
-// Config holds the settings that come from the environment. Dry run (per job)
-// and the schedule are set from the dashboard.
+// Config holds the two settings that come from the environment. All the
+// others are set from the settings page and stored in the database.
 type Config struct {
 	Addr   string `env:"ADDR" envDefault:":8080"`
 	DBPath string `env:"DB_PATH" envDefault:"jellyseen.db"`
-
-	JellyfinURL  string `env:"JELLYFIN_URL,required"`
-	JellyfinKey  string `env:"JELLYFIN_API_KEY,required"`
-	JellyfinUser string `env:"JELLYFIN_USER" envDefault:"jellyfin"`
-
-	SonarrURL     string `env:"SONARR_URL,required"`
-	SonarrKey     string `env:"SONARR_API_KEY,required"`
-	SonarrProfile string `env:"SONARR_PROFILE" envDefault:"Compact 1080p"`
-
-	RadarrURL     string `env:"RADARR_URL,required"`
-	RadarrKey     string `env:"RADARR_API_KEY,required"`
-	RadarrProfile string `env:"RADARR_PROFILE" envDefault:"Compact 1080p"`
-
-	EpisodeMinGB float64       `env:"EPISODE_MIN_GB" envDefault:"3"`
-	MovieMinGB   float64       `env:"MOVIE_MIN_GB" envDefault:"10"`
-	Timeout      time.Duration `env:"SEARCH_TIMEOUT" envDefault:"24h"`
-	RetryAfter   time.Duration `env:"RETRY_AFTER" envDefault:"168h"`
 }
 
 // Load reads the configuration from the environment.

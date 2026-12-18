@@ -10,12 +10,14 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/a-h/templ"
 
 	"github.com/indiependente/jellyseen/assets"
 	"github.com/indiependente/jellyseen/internal/jobs"
+	"github.com/indiependente/jellyseen/internal/settings"
 	"github.com/indiependente/jellyseen/internal/store"
 	"github.com/indiependente/jellyseen/internal/view"
 )
@@ -29,20 +31,27 @@ type Jobs interface {
 	SetInterval(ctx context.Context, d time.Duration) error
 }
 
+// Verify reports whether Jellyfin, Sonarr and Radarr accept the settings.
+type Verify func(ctx context.Context, v settings.Values) error
+
 type server struct {
-	q    *store.Queries
-	jobs Jobs
+	q      *store.Queries
+	jobs   Jobs
+	verify Verify
 }
 
-// New returns the HTTP handler for the dashboard.
-func New(q *store.Queries, jobs Jobs) http.Handler {
-	s := &server{q: q, jobs: jobs}
+// New returns the HTTP handler for the dashboard. The settings page calls
+// verify before it saves.
+func New(q *store.Queries, jobs Jobs, verify Verify) http.Handler {
+	s := &server{q: q, jobs: jobs, verify: verify}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.page)
 	mux.HandleFunc("GET /live", s.live)
 	mux.HandleFunc("POST /jobs", s.queue)
 	mux.HandleFunc("POST /schedule", s.schedule)
 	mux.HandleFunc("GET /jobs/{id}", s.job)
+	mux.HandleFunc("GET /settings", s.settings)
+	mux.HandleFunc("POST /settings", s.saveSettings)
 	mux.HandleFunc("POST /jobs/{id}/apply", s.apply)
 	mux.HandleFunc("GET /api/stats", s.stats)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
@@ -89,7 +98,23 @@ func fail(w http.ResponseWriter, what string, err error) {
 	http.Error(w, "cannot "+what, http.StatusInternalServerError)
 }
 
-func (s *server) page(w http.ResponseWriter, r *http.Request) { s.render(w, r, "", view.Page) }
+// page shows the dashboard, or the settings page until the settings are
+// complete.
+func (s *server) page(w http.ResponseWriter, r *http.Request) {
+	v, err := settings.Load(r.Context(), s.q)
+	if err != nil {
+		fail(w, "load the settings", err)
+
+		return
+	}
+	if !v.Configured() {
+		http.Redirect(w, r, "/settings", http.StatusSeeOther)
+
+		return
+	}
+	s.render(w, r, "", view.Page)
+}
+
 func (s *server) live(w http.ResponseWriter, r *http.Request) { s.render(w, r, "", view.Live) }
 
 // stats serves the totals as JSON, for dashboards such as Homepage's
@@ -232,4 +257,93 @@ func (s *server) job(w http.ResponseWriter, r *http.Request) {
 	if err := view.JobPage(j, items, applied).Render(r.Context(), w); err != nil {
 		slog.Error("render", "err", err)
 	}
+}
+
+func (s *server) settings(w http.ResponseWriter, r *http.Request) {
+	v, err := settings.Load(r.Context(), s.q)
+	if err != nil {
+		fail(w, "load the settings", err)
+
+		return
+	}
+	renderSettings(w, r, view.SettingsPage, view.Settings{Values: v})
+}
+
+func renderSettings(w http.ResponseWriter, r *http.Request, comp func(view.Settings) templ.Component, d view.Settings) {
+	if err := comp(d).Render(r.Context(), w); err != nil {
+		slog.Error("render", "err", err)
+	}
+}
+
+// saveSettings checks the form against the services, then stores it. An empty
+// key field keeps the stored key. A rejected form comes back with status 200,
+// because htmx does not swap an error response.
+func (s *server) saveSettings(w http.ResponseWriter, r *http.Request) {
+	if !fromHTMX(w, r) {
+		return
+	}
+	old, err := settings.Load(r.Context(), s.q)
+	if err != nil {
+		fail(w, "load the settings", err)
+
+		return
+	}
+	v, err := parseSettings(r, old)
+	if err == nil {
+		err = v.Validate()
+	}
+	if err == nil {
+		err = s.verify(r.Context(), v)
+	}
+	if err != nil {
+		renderSettings(w, r, view.SettingsForm, view.Settings{Values: v, Error: err.Error()})
+
+		return
+	}
+	if err := settings.Save(r.Context(), s.q, v); err != nil {
+		fail(w, "save the settings", err)
+
+		return
+	}
+	renderSettings(w, r, view.SettingsForm, view.Settings{Values: v, Message: "Saved. The next job uses these settings."})
+}
+
+func parseSettings(r *http.Request, old settings.Values) (settings.Values, error) {
+	text := func(name string) string { return strings.TrimSpace(r.FormValue(name)) }
+	secret := func(name, stored string) string {
+		if v := text(name); v != "" {
+			return v
+		}
+
+		return stored
+	}
+	var errs []error
+	number := func(name, label string) float64 {
+		n, err := strconv.ParseFloat(text(name), 64)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the %s must be a number", label))
+		}
+
+		return n
+	}
+	hours := func(name, label string) time.Duration {
+		return time.Duration(number(name, label) * float64(time.Hour))
+	}
+	v := settings.Values{
+		JellyfinURL:   text("jellyfin_url"),
+		JellyfinKey:   secret("jellyfin_key", old.JellyfinKey),
+		JellyfinUser:  text("jellyfin_user"),
+		SonarrURL:     text("sonarr_url"),
+		SonarrKey:     secret("sonarr_key", old.SonarrKey),
+		SonarrProfile: text("sonarr_profile"),
+		RadarrURL:     text("radarr_url"),
+		RadarrKey:     secret("radarr_key", old.RadarrKey),
+		RadarrProfile: text("radarr_profile"),
+		EpisodeMinGB:  number("episode_min_gb", "episode size limit"),
+		MovieMinGB:    number("movie_min_gb", "movie size limit"),
+		SearchTimeout: hours("search_timeout_hours", "search timeout"),
+		RetryAfter:    hours("retry_after_hours", "retry time"),
+	}
+
+	return v, errors.Join(errs...)
 }

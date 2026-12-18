@@ -18,9 +18,9 @@ daisyUI) and an SQLite database.
 
 jellyseen works in two steps, each a **job**:
 
-1. **Scan.** Read the movies and episodes that the Jellyfin user
-   `JELLYFIN_USER` has marked as played, and list the ones whose file is
-   larger than `MOVIE_MIN_GB` or `EPISODE_MIN_GB`. A scan changes nothing.
+1. **Scan.** Read the movies and episodes that the Jellyfin user in the
+   settings has marked as played, and list the ones whose file is at or above
+   the size limit for movies or for episodes. A scan changes nothing.
 2. **Search and replace.** From the scan's page, one click queues a job that
    searches a compact release for each file the scan found. Each file is
    checked again first, so a file that is no longer watched or large is
@@ -48,9 +48,9 @@ is not an upgrade.
 
 A check every 15 minutes follows the searches in progress. A search ends as
 **replaced** when a new file arrives, or as **no release** when the search
-finishes with nothing queued, or after `SEARCH_TIMEOUT`. A download that is
+finishes with nothing queued, or after the search timeout. A download that is
 still in the queue is always waited for. Items with no release are tried
-again after `RETRY_AFTER`. A job and the check hold the same lock in the
+again after the retry time. A job and the check hold the same lock in the
 database, so they never change Sonarr or Radarr at the same time.
 
 Items whose movie or series is already on the compact profile are skipped: you
@@ -59,7 +59,7 @@ chose that profile, so the file is as small as it gets.
 ### Known limits
 
 - While a series is on the compact profile (usually minutes, at most
-  `SEARCH_TIMEOUT`), a new episode of that series that airs in that window is
+  the search timeout), a new episode of that series that airs in that window is
   also grabbed on the compact profile.
 - Only one Jellyfin user counts as "watched".
 - jellyseen runs as a single instance: at startup it marks the jobs left
@@ -67,22 +67,36 @@ chose that profile, so the file is as small as it gets.
 
 ## Configuration
 
-All settings come from the environment.
+Open the dashboard and select **Settings**. On the first launch the dashboard
+opens the settings page for you. jellyseen checks each connection before it
+saves, and the next job uses the saved settings: no restart is necessary.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| Jellyfin URL and API key | none | Jellyfin base URL, and a key from Dashboard, API Keys |
+| Jellyfin user | none | The user whose watched items count |
+| Sonarr URL and API key | none | Sonarr base URL and API key |
+| Radarr URL and API key | none | Radarr base URL and API key |
+| Compact quality profile (Sonarr, Radarr) | `Compact 1080p` | Name of the compact quality profile in each app |
+| Replace episodes at or above | 3 GB | Episodes at or above this size are replaced |
+| Replace movies at or above | 10 GB | Movies at or above this size are replaced |
+| Give up on a search after | 24 hours | The search timeout |
+| Search again after no release | 168 hours | The retry time for an item that had no release |
+
+The settings are stored in the database, API keys included. The page does not
+show a stored key: leave a key field empty to keep the stored key. A job that
+starts before the settings are complete fails with a message.
+
+Two settings come from the environment, because jellyseen needs them before it
+can open the database:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `JELLYFIN_URL` | required | Jellyfin base URL |
-| `JELLYFIN_API_KEY` | required | Jellyfin API key (Dashboard, API Keys) |
-| `JELLYFIN_USER` | `jellyfin` | The user whose watched items count |
-| `SONARR_URL`, `SONARR_API_KEY` | required | Sonarr base URL and API key |
-| `RADARR_URL`, `RADARR_API_KEY` | required | Radarr base URL and API key |
-| `SONARR_PROFILE`, `RADARR_PROFILE` | `Compact 1080p` | Name of the compact quality profile |
-| `EPISODE_MIN_GB` | `3` | Episodes at or above this size are replaced |
-| `MOVIE_MIN_GB` | `10` | Movies at or above this size are replaced |
-| `SEARCH_TIMEOUT` | `24h` | Give up on a search after this long |
-| `RETRY_AFTER` | `168h` | Search again for an item that had no release |
 | `ADDR` | `:8080` | Listen address of the dashboard |
 | `DB_PATH` | `jellyseen.db` | SQLite database file |
+
+If you upgrade from v0.2, enter the values of your old environment variables
+on the settings page once. jellyseen no longer reads them.
 
 `GET /api/stats` returns the totals as JSON (`saved_bytes`, `replaced`,
 `searching`, `no_release`, `queued_jobs`), for example for Homepage's
@@ -106,15 +120,14 @@ reverse proxy that adds it.
 ## Run
 
 ```sh
-cp .env.example .env   # fill in the URLs and keys
-make run               # dashboard on http://localhost:8080
+make run   # dashboard on http://localhost:8080, then open Settings
 ```
 
 With Docker:
 
 ```sh
 docker build -t jellyseen .
-docker run -d --env-file .env -v jellyseen:/data -p 8080:8080 jellyseen
+docker run -d -v jellyseen:/data -p 8080:8080 jellyseen
 ```
 
 ## Development
@@ -138,6 +151,7 @@ Layout:
 | `internal/compact` | The replacement logic (one pass, and the follow-up check) |
 | `internal/jobs` | Job queue, lock, schedule and worker |
 | `internal/jellyfin`, `internal/arr` | API clients |
+| `internal/settings` | The settings that the settings page stores |
 | `internal/store`, `db/` | sqlc queries and goose migrations |
 | `internal/web`, `internal/view` | Dashboard handlers and templ views |
 | `assets/` | Tailwind input, compiled CSS and htmx, embedded in the binary |

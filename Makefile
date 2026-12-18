@@ -17,8 +17,8 @@ generate: ## Regenerate sqlc, templ and the CSS (commit the output)
 build: ## Build the binary
 	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o $(BINARY) ./cmd/jellyseen
 
-run: ## Run with the settings in .env
-	set -a && . ./.env && set +a && go run ./cmd/jellyseen
+run: ## Run the dashboard on :8080
+	go run ./cmd/jellyseen
 
 test: ## Run every test with the race detector
 	go test -race ./...
