@@ -23,12 +23,14 @@ templ layout() {
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
 			<title>jellyseen</title>
+			<link rel="icon" type="image/svg+xml" href="/static/icon.svg"/>
 			<link rel="stylesheet" href="/static/app.css"/>
 			<script src="/static/htmx.min.js" defer></script>
 		</head>
 		<body class="min-h-screen bg-base-200">
 			<header class="navbar bg-base-100 shadow-sm px-4">
-				<a href="/" class="flex-1 items-baseline gap-3">
+				<a href="/" class="flex-1 items-center gap-3">
+					<img src="/static/icon.svg" alt="" class="size-8"/>
 					<span class="text-xl font-semibold">jellyseen</span>
 					<span class="text-sm opacity-60 hidden sm:inline">watched it, shrink it</span>
 				</a>

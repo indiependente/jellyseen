@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/static/icon.svg" alt="" width="128"></p>
+
 # jellyseen
 
 Watched it? Shrink it.

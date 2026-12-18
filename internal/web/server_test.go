@@ -214,3 +214,14 @@ func TestStatsAPI(t *testing.T) {
 		t.Fatalf("got %s\nwant %s", got, want)
 	}
 }
+
+func TestIcon(t *testing.T) {
+	h, _, _ := newTestServer(t)
+	rec := do(t, h, http.MethodGet, "/static/icon.svg", nil, false)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "svg") {
+		t.Fatalf("code %d, type %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	if body := do(t, h, http.MethodGet, "/", nil, false).Body.String(); !strings.Contains(body, `rel="icon"`) {
+		t.Fatal("page has no favicon link")
+	}
+}
