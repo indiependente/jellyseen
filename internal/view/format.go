@@ -18,6 +18,20 @@ func Hours(d time.Duration) string {
 	return strconv.FormatFloat(d.Hours(), 'f', -1, 64)
 }
 
+// Float formats a number for a form field.
+func Float(f float64) string {
+	return strconv.FormatFloat(f, 'f', -1, 64)
+}
+
+// keyHint is the placeholder of an API key field.
+func keyHint(stored string) string {
+	if stored != "" {
+		return "stored, type to replace"
+	}
+
+	return ""
+}
+
 // Ago formats a unix time relative to now.
 func Ago(unix int64) string {
 	if unix == 0 {

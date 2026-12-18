@@ -1,0 +1,90 @@
+package view
+
+import "github.com/indiependente/jellyseen/internal/settings"
+
+// Settings holds what the settings page shows. The page never shows a key.
+type Settings struct {
+	Values  settings.Values
+	Message string
+	Error   string
+}
+
+templ SettingsPage(d Settings) {
+	@layout() {
+		<div id="main" class="space-y-4">
+			@SettingsForm(d)
+		</div>
+	}
+}
+
+// SettingsForm is the part of the settings page that a save replaces.
+templ SettingsForm(d Settings) {
+	if d.Message != "" {
+		<div role="alert" class="alert alert-success alert-soft"><span>{ d.Message } <a class="link" href="/">Open the dashboard.</a></span></div>
+	}
+	if d.Error != "" {
+		<div role="alert" class="alert alert-error alert-soft"><span class="whitespace-pre-line">{ d.Error }</span></div>
+	}
+	if !d.Values.Configured() && d.Message == "" && d.Error == "" {
+		<div role="alert" class="alert alert-info alert-soft"><span>Complete the settings to start. jellyseen checks each connection before it saves.</span></div>
+	}
+	<form class="space-y-4" hx-post="/settings" hx-target="#main" hx-disabled-elt="find button">
+		<div class="grid gap-4 md:grid-cols-3">
+			<div class="card bg-base-100 shadow">
+				<div class="card-body gap-3">
+					<h2 class="card-title text-base">Jellyfin</h2>
+					@field("URL", "jellyfin_url", "url", d.Values.JellyfinURL, "http://jellyfin:8096")
+					@field("API key", "jellyfin_key", "password", "", keyHint(d.Values.JellyfinKey))
+					@field("User whose watched items count", "jellyfin_user", "text", d.Values.JellyfinUser, "")
+				</div>
+			</div>
+			<div class="card bg-base-100 shadow">
+				<div class="card-body gap-3">
+					<h2 class="card-title text-base">Sonarr</h2>
+					@field("URL", "sonarr_url", "url", d.Values.SonarrURL, "http://sonarr:8989")
+					@field("API key", "sonarr_key", "password", "", keyHint(d.Values.SonarrKey))
+					@field("Compact quality profile", "sonarr_profile", "text", d.Values.SonarrProfile, "")
+				</div>
+			</div>
+			<div class="card bg-base-100 shadow">
+				<div class="card-body gap-3">
+					<h2 class="card-title text-base">Radarr</h2>
+					@field("URL", "radarr_url", "url", d.Values.RadarrURL, "http://radarr:7878")
+					@field("API key", "radarr_key", "password", "", keyHint(d.Values.RadarrKey))
+					@field("Compact quality profile", "radarr_profile", "text", d.Values.RadarrProfile, "")
+				</div>
+			</div>
+		</div>
+		<div class="card bg-base-100 shadow">
+			<div class="card-body gap-3">
+				<h2 class="card-title text-base">Limits</h2>
+				<div class="grid gap-3 sm:grid-cols-2 md:grid-cols-4">
+					@number("Replace episodes at or above", "episode_min_gb", Float(d.Values.EpisodeMinGB), "GB")
+					@number("Replace movies at or above", "movie_min_gb", Float(d.Values.MovieMinGB), "GB")
+					@number("Give up on a search after", "search_timeout_hours", Hours(d.Values.SearchTimeout), "hours")
+					@number("Search again after no release", "retry_after_hours", Hours(d.Values.RetryAfter), "hours")
+				</div>
+			</div>
+		</div>
+		<div class="flex justify-end">
+			<button class="btn btn-primary btn-sm">Check and save</button>
+		</div>
+	</form>
+}
+
+templ field(label, name, kind, value, placeholder string) {
+	<label class="flex flex-col gap-1 text-sm">
+		<span class="opacity-70">{ label }</span>
+		<input class="input input-sm w-full" type={ kind } name={ name } value={ value } placeholder={ placeholder } autocomplete="off"/>
+	</label>
+}
+
+templ number(label, name, value, unit string) {
+	<label class="flex flex-col gap-1 text-sm">
+		<span class="opacity-70">{ label }</span>
+		<span class="input input-sm w-full">
+			<input type="number" name={ name } min="0" step="any" value={ value } required/>
+			<span class="label">{ unit }</span>
+		</span>
+	</label>
+}

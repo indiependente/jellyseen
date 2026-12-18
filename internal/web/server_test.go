@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/indiependente/jellyseen/internal/jobs"
+	"github.com/indiependente/jellyseen/internal/settings"
 	"github.com/indiependente/jellyseen/internal/store"
 )
 
@@ -56,7 +57,23 @@ func (f *fakeJobs) SetInterval(_ context.Context, d time.Duration) error {
 	return nil
 }
 
+// newTestServer returns a server with complete settings.
 func newTestServer(t *testing.T) (http.Handler, *store.Queries, *fakeJobs) {
+	t.Helper()
+	h, q, j := newBareServer(t, func(context.Context, settings.Values) error { return nil })
+	v := settings.Defaults()
+	v.JellyfinURL, v.JellyfinKey, v.JellyfinUser = "http://jellyfin:8096", "jellyfin-secret", "anna"
+	v.SonarrURL, v.SonarrKey = "http://sonarr:8989", "sonarr-secret"
+	v.RadarrURL, v.RadarrKey = "http://radarr:7878", "radarr-secret"
+	if err := settings.Save(t.Context(), q, v); err != nil {
+		t.Fatal(err)
+	}
+
+	return h, q, j
+}
+
+// newBareServer returns a server with no settings, as on a first launch.
+func newBareServer(t *testing.T, verify Verify) (http.Handler, *store.Queries, *fakeJobs) {
 	t.Helper()
 	conn, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -66,7 +83,7 @@ func newTestServer(t *testing.T) (http.Handler, *store.Queries, *fakeJobs) {
 	q := store.New(conn)
 	j := &fakeJobs{q: q, interval: 6 * time.Hour}
 
-	return New(q, j), q, j
+	return New(q, j, verify), q, j
 }
 
 func do(t *testing.T, h http.Handler, method, path string, form url.Values, htmx bool) *httptest.ResponseRecorder {
@@ -223,5 +240,109 @@ func TestIcon(t *testing.T) {
 	}
 	if body := do(t, h, http.MethodGet, "/", nil, false).Body.String(); !strings.Contains(body, `rel="icon"`) {
 		t.Fatal("page has no favicon link")
+	}
+}
+
+func settingsForm() url.Values {
+	return url.Values{
+		"jellyfin_url": {"http://jf:8096"}, "jellyfin_key": {"jk"}, "jellyfin_user": {"anna"},
+		"sonarr_url": {"http://sonarr:8989"}, "sonarr_key": {"sk"}, "sonarr_profile": {"Small"},
+		"radarr_url": {"http://radarr:7878"}, "radarr_key": {"rk"}, "radarr_profile": {"Tiny"},
+		"episode_min_gb": {"2.5"}, "movie_min_gb": {"8"},
+		"search_timeout_hours": {"12"}, "retry_after_hours": {"48"},
+	}
+}
+
+func TestFirstLaunchOpensSettings(t *testing.T) {
+	h, _, _ := newBareServer(t, nil)
+
+	rec := do(t, h, http.MethodGet, "/", nil, false)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/settings" {
+		t.Fatalf("code %d, location %q", rec.Code, rec.Header().Get("Location"))
+	}
+	rec = do(t, h, http.MethodGet, "/settings", nil, false)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `name="jellyfin_url"`) {
+		t.Fatalf("code %d, body %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSettingsPageHidesKeys(t *testing.T) {
+	h, _, _ := newTestServer(t)
+
+	body := do(t, h, http.MethodGet, "/settings", nil, false).Body.String()
+	if !strings.Contains(body, `value="http://sonarr:8989"`) {
+		t.Fatalf("page lacks the stored URL: %s", body)
+	}
+	if strings.Contains(body, "secret") {
+		t.Fatal("page shows a stored API key")
+	}
+}
+
+func TestSaveSettings(t *testing.T) {
+	var verified settings.Values
+	h, q, _ := newBareServer(t, func(_ context.Context, v settings.Values) error {
+		verified = v
+
+		return nil
+	})
+
+	if rec := do(t, h, http.MethodPost, "/settings", settingsForm(), false); rec.Code != http.StatusForbidden {
+		t.Fatalf("plain POST: code %d", rec.Code)
+	}
+	rec := do(t, h, http.MethodPost, "/settings", settingsForm(), true)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Saved") {
+		t.Fatalf("code %d, body %s", rec.Code, rec.Body.String())
+	}
+	want := settings.Values{
+		JellyfinURL: "http://jf:8096", JellyfinKey: "jk", JellyfinUser: "anna",
+		SonarrURL: "http://sonarr:8989", SonarrKey: "sk", SonarrProfile: "Small",
+		RadarrURL: "http://radarr:7878", RadarrKey: "rk", RadarrProfile: "Tiny",
+		EpisodeMinGB: 2.5, MovieMinGB: 8, SearchTimeout: 12 * time.Hour, RetryAfter: 48 * time.Hour,
+	}
+	got, err := settings.Load(t.Context(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want || verified != want {
+		t.Fatalf("saved %+v\nverified %+v\nwant %+v", got, verified, want)
+	}
+
+	// An empty key field keeps the stored key.
+	form := settingsForm()
+	form.Set("sonarr_key", "")
+	form.Set("movie_min_gb", "9")
+	do(t, h, http.MethodPost, "/settings", form, true)
+	got, _ = settings.Load(t.Context(), q)
+	if got.SonarrKey != "sk" || got.MovieMinGB != 9 {
+		t.Fatalf("after the second save: %+v", got)
+	}
+}
+
+func TestSaveSettingsRejects(t *testing.T) {
+	h, q, _ := newBareServer(t, func(context.Context, settings.Values) error {
+		return errors.New("sonarr: quality profile \"Small\" not found")
+	})
+
+	bad := settingsForm()
+	bad.Set("movie_min_gb", "abc")
+	if rec := do(t, h, http.MethodPost, "/settings", bad, true); !strings.Contains(rec.Body.String(), "must be a number") {
+		t.Fatalf("bad number: body %s", rec.Body.String())
+	}
+	bad = settingsForm()
+	bad.Set("radarr_url", "radarr")
+	if rec := do(t, h, http.MethodPost, "/settings", bad, true); !strings.Contains(rec.Body.String(), "Radarr URL") {
+		t.Fatalf("bad url: code %d, body %s", rec.Code, rec.Body.String())
+	}
+
+	rec := do(t, h, http.MethodPost, "/settings", settingsForm(), true)
+	if !strings.Contains(rec.Body.String(), "not found") {
+		t.Fatalf("failed check: code %d, body %s", rec.Code, rec.Body.String())
+	}
+	// The form keeps what the user typed, and nothing is saved.
+	if !strings.Contains(rec.Body.String(), `value="http://jf:8096"`) {
+		t.Fatalf("form lost the input: %s", rec.Body.String())
+	}
+	if got, _ := settings.Load(t.Context(), q); got != settings.Defaults() {
+		t.Fatalf("settings were saved: %+v", got)
 	}
 }
