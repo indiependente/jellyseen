@@ -1,0 +1,129 @@
+package view
+
+import (
+	"strconv"
+	"time"
+
+	"github.com/indiependente/jellyseen/internal/store"
+)
+
+// Dashboard holds what the page shows.
+type Dashboard struct {
+	Stats   store.StatsRow
+	Items   []store.Item
+	DryRun  bool
+	LastRun time.Time
+	LastErr string
+	Message string
+}
+
+templ Page(d Dashboard) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>jellyseen</title>
+			<link rel="stylesheet" href="/static/app.css"/>
+			<script src="/static/htmx.min.js" defer></script>
+		</head>
+		<body class="min-h-screen bg-base-200">
+			<header class="navbar bg-base-100 shadow-sm px-4">
+				<div class="flex-1 items-baseline gap-3">
+					<span class="text-xl font-semibold">jellyseen</span>
+					<span class="text-sm opacity-60 hidden sm:inline">watched it, shrink it</span>
+				</div>
+				<button
+					class="btn btn-primary btn-sm"
+					hx-post="/run"
+					hx-target="#panel"
+					hx-disabled-elt="this"
+					hx-indicator="#spinner"
+				>
+					<span id="spinner" class="loading loading-spinner loading-xs htmx-indicator"></span>
+					Run now
+				</button>
+			</header>
+			<main class="max-w-5xl mx-auto p-4 space-y-4">
+				if d.DryRun {
+					<div role="alert" class="alert alert-info alert-soft">
+						<span>Dry run: jellyseen lists what it would replace and changes nothing. Set <code>DRY_RUN=false</code> to act on the candidates.</span>
+					</div>
+				}
+				<div id="panel" hx-get="/panel" hx-trigger="every 30s">
+					@Panel(d)
+				</div>
+			</main>
+		</body>
+	</html>
+}
+
+templ Panel(d Dashboard) {
+	if d.Message != "" {
+		<div role="alert" class="alert alert-soft mb-4"><span>{ d.Message }</span></div>
+	}
+	<div class="stats stats-vertical sm:stats-horizontal shadow w-full bg-base-100">
+		<div class="stat">
+			<div class="stat-title">Space saved</div>
+			<div class="stat-value text-primary">{ GB(d.Stats.SavedBytes) }</div>
+			<div class="stat-desc">{ strconv.FormatInt(d.Stats.Done, 10) } files replaced</div>
+		</div>
+		<div class="stat">
+			<div class="stat-title">Searching</div>
+			<div class="stat-value">{ strconv.FormatInt(d.Stats.Searching, 10) }</div>
+			<div class="stat-desc">waiting for a compact release</div>
+		</div>
+		<div class="stat">
+			<div class="stat-title">No release</div>
+			<div class="stat-value">{ strconv.FormatInt(d.Stats.NoRelease, 10) }</div>
+			<div class="stat-desc">kept the original file</div>
+		</div>
+		if d.DryRun {
+			<div class="stat">
+				<div class="stat-title">Candidates</div>
+				<div class="stat-value text-info">{ strconv.FormatInt(d.Stats.Candidates, 10) }</div>
+				<div class="stat-desc">would be replaced</div>
+			</div>
+		}
+	</div>
+	<p class="text-sm opacity-60 my-3">
+		if d.LastRun.IsZero() {
+			No run yet.
+		} else {
+			Last run { Ago(d.LastRun.Unix()) }.
+		}
+		if d.LastErr != "" {
+			<span class="text-error">{ d.LastErr }</span>
+		}
+	</p>
+	<div class="overflow-x-auto rounded-box bg-base-100 shadow">
+		<table class="table table-zebra">
+			<thead>
+				<tr><th>Title</th><th>State</th><th class="text-right">Before</th><th class="text-right">After</th><th>Updated</th></tr>
+			</thead>
+			<tbody>
+				for _, it := range d.Items {
+					<tr>
+						<td>
+							<div class="font-medium">{ it.Title }</div>
+							if it.Reason != "" {
+								<div class="text-xs opacity-60">{ it.Reason }</div>
+							}
+						</td>
+						<td><span class={ "badge badge-sm whitespace-nowrap", stateBadges[it.State] }>{ stateLabels[it.State] }</span></td>
+						<td class="text-right tabular-nums">{ GB(it.OldSize) }</td>
+						<td class="text-right tabular-nums">
+							if it.NewSize > 0 {
+								{ GB(it.NewSize) }
+							}
+						</td>
+						<td class="whitespace-nowrap opacity-70">{ Ago(it.UpdatedAt) }</td>
+					</tr>
+				}
+				if len(d.Items) == 0 {
+					<tr><td colspan="5" class="text-center opacity-60 py-8">Nothing yet. Watch something big.</td></tr>
+				}
+			</tbody>
+		</table>
+	</div>
+}

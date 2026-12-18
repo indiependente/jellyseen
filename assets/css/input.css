@@ -1,0 +1,15 @@
+/*
+ * Tailwind entry point, compiled by the standalone Tailwind CLI into
+ * assets/static/app.css (committed and embedded in the binary).
+ *
+ * daisyUI is vendored as daisyui.mjs, so no Node toolchain is needed.
+ * Content detection is limited to the templ views, so Go identifiers that
+ * look like utility names do not leak rules into the output.
+ */
+@import "tailwindcss" source(none);
+@source "../../internal/view/**/*.templ";
+@source "../../internal/view/format.go";
+
+@plugin "./daisyui.mjs" {
+	themes: nord --default, dim --prefersdark;
+}
