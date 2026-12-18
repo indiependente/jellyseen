@@ -69,8 +69,9 @@ func (c *Configured) runner(ctx context.Context) (*Runner, error) {
 // LibraryTitle is a Radarr movie or a Sonarr series, for the library page.
 type LibraryTitle struct {
 	settings.Title
-	Name   string
-	Poster string // public URL, or "" when the title has no poster
+	Name    string
+	Poster  string // public URL, or "" when the title has no poster
+	Skipped bool   // the title has the skip tag, so it is never replaced
 }
 
 // Services reads from Jellyfin, Sonarr and Radarr for the settings page and
@@ -131,20 +132,30 @@ func (s Services) Users(ctx context.Context, v settings.Values) ([]jellyfin.User
 
 // Titles returns the Radarr movies and the Sonarr series, sorted by name.
 func (s Services) Titles(ctx context.Context, v settings.Values) ([]LibraryTitle, error) {
-	movies, err := arr.New(v.RadarrURL, v.RadarrKey, s.hc).Movies(ctx)
+	radarr, sonarr := arr.New(v.RadarrURL, v.RadarrKey, s.hc), arr.New(v.SonarrURL, v.SonarrKey, s.hc)
+	movies, err := radarr.Movies(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("radarr: %w", err)
 	}
-	series, err := arr.New(v.SonarrURL, v.SonarrKey, s.hc).Series(ctx)
+	series, err := sonarr.Series(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("sonarr: %w", err)
 	}
+	var movieSkip, tvSkip int
+	if v.SkipTag != "" {
+		if movieSkip, err = radarr.TagID(ctx, v.SkipTag); err != nil {
+			return nil, fmt.Errorf("radarr: %w", err)
+		}
+		if tvSkip, err = sonarr.TagID(ctx, v.SkipTag); err != nil {
+			return nil, fmt.Errorf("sonarr: %w", err)
+		}
+	}
 	titles := make([]LibraryTitle, 0, len(movies)+len(series))
 	for _, m := range movies {
-		titles = append(titles, LibraryTitle{Kind: settings.KindMovie, ProviderID: m.TmdbID, Name: m.Title, Poster: string(m.Poster)})
+		titles = append(titles, LibraryTitle{Kind: settings.KindMovie, ProviderID: m.TmdbID, Name: m.Title, Poster: string(m.Poster), Skipped: tagged(m.Tags, movieSkip)})
 	}
 	for _, sr := range series {
-		titles = append(titles, LibraryTitle{Kind: settings.KindSeries, ProviderID: sr.TvdbID, Name: sr.Title, Poster: string(sr.Poster)})
+		titles = append(titles, LibraryTitle{Kind: settings.KindSeries, ProviderID: sr.TvdbID, Name: sr.Title, Poster: string(sr.Poster), Skipped: tagged(sr.Tags, tvSkip)})
 	}
 	slices.SortStableFunc(titles, func(a, b LibraryTitle) int { return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)) })
 
@@ -168,6 +179,7 @@ func build(v settings.Values, q *store.Queries, hc *http.Client, log *slog.Logge
 			Timeout:         v.SearchTimeout,
 			Grace:           grace,
 			RetryAfter:      v.RetryAfter,
+			SkipTag:         v.SkipTag,
 		},
 		log,
 	), nil

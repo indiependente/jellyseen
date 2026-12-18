@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -59,7 +60,7 @@ func TestProfiles(t *testing.T) {
 
 func TestSonarrCalls(t *testing.T) {
 	rec, c := newServer(t, map[string]string{
-		"GET /api/v3/series":              `[{"id":7,"tvdbId":81189,"qualityProfileId":4}]`,
+		"GET /api/v3/series":              `[{"id":7,"tvdbId":81189,"qualityProfileId":4,"tags":[2,5]}]`,
 		"GET /api/v3/episode?seriesId=7":  `[{"id":70,"seasonNumber":1,"episodeNumber":2,"hasFile":true,"episodeFileId":700}]`,
 		"GET /api/v3/episodefile/700":     `{"id":700,"size":5000000000}`,
 		"PUT /api/v3/series/editor":       `[]`,
@@ -71,7 +72,7 @@ func TestSonarrCalls(t *testing.T) {
 	ctx := t.Context()
 
 	series, err := c.Series(ctx)
-	if err != nil || len(series) != 1 || series[0] != (Series{ID: 7, TvdbID: 81189, QualityProfileID: 4}) {
+	if err != nil || len(series) != 1 || !reflect.DeepEqual(series[0], Series{ID: 7, TvdbID: 81189, QualityProfileID: 4, Tags: []int{2, 5}}) {
 		t.Fatalf("series = %+v, %v", series, err)
 	}
 	eps, err := c.Episodes(ctx, 7)
@@ -118,7 +119,7 @@ func TestSonarrCalls(t *testing.T) {
 
 func TestRadarrCalls(t *testing.T) {
 	rec, c := newServer(t, map[string]string{
-		"GET /api/v3/movie?tmdbId=329865": `[{"id":3,"qualityProfileId":4,"hasFile":true,"movieFile":{"id":30,"size":20000000000}}]`,
+		"GET /api/v3/movie?tmdbId=329865": `[{"id":3,"qualityProfileId":4,"tags":[5],"hasFile":true,"movieFile":{"id":30,"size":20000000000}}]`,
 		"GET /api/v3/movie/3":             `{"id":3,"qualityProfileId":25,"hasFile":true,"movieFile":{"id":31,"size":6000000000}}`,
 		"PUT /api/v3/movie/editor":        `[]`,
 		"POST /api/v3/command":            `{"id":5}`,
@@ -126,7 +127,7 @@ func TestRadarrCalls(t *testing.T) {
 	ctx := t.Context()
 
 	m, err := c.MovieByTmdb(ctx, 329865)
-	if err != nil || m == nil || *m != (MovieInfo{ID: 3, QualityProfileID: 4, FileID: 30, Size: 20000000000}) {
+	if err != nil || m == nil || !reflect.DeepEqual(*m, MovieInfo{ID: 3, QualityProfileID: 4, FileID: 30, Size: 20000000000, Tags: []int{5}}) {
 		t.Fatalf("movie = %+v, %v", m, err)
 	}
 	m, err = c.Movie(ctx, 3)
@@ -183,5 +184,18 @@ func TestTitles(t *testing.T) {
 	}
 	if got := series[1].Poster; got != "" {
 		t.Fatalf("poster of a series with no image = %q", got)
+	}
+}
+
+func TestTagID(t *testing.T) {
+	_, c := newServer(t, map[string]string{"GET /api/v3/tag": `[{"id":2,"label":"anime"},{"id":5,"label":"keep"}]`})
+
+	id, err := c.TagID(t.Context(), "Keep")
+	if err != nil || id != 5 {
+		t.Fatalf("got %d, %v; want 5", id, err)
+	}
+	// A tag that the app does not have is not an error: no title has it.
+	if id, err = c.TagID(t.Context(), "missing"); err != nil || id != 0 {
+		t.Fatalf("missing tag: got %d, %v; want 0", id, err)
 	}
 }

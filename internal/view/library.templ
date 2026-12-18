@@ -87,7 +87,10 @@ templ titles(l Library, kind, heading string, hidden bool) {
 						<div class="poster poster-missing">{ t.Name }</div>
 					}
 					<div class="title-name" title={ t.Name }>{ t.Name }</div>
-					<form hx-post={ "/library/" + t.Kind + "/" + strconv.Itoa(t.ProviderID) } hx-trigger="change" hx-swap="none">
+					if t.Skipped {
+						<span class="skipped badge badge-warning badge-outline" title="This title has the skip tag, so it is never replaced.">Skipped</span>
+					}
+					<form hidden?={ t.Skipped } hx-post={ "/library/" + t.Kind + "/" + strconv.Itoa(t.ProviderID) } hx-trigger="change" hx-swap="none">
 						@userPicker("Default users", l.Users, l.Own[t.Title])
 					</form>
 				</div>

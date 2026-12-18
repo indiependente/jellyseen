@@ -40,7 +40,8 @@ func configuredSettings(t *testing.T) (settings.Values, *[]string) {
 	arrApp, methods := fakeService(t, map[string]any{
 		"/api/v3/qualityprofile": []map[string]any{{"id": 7, "name": "Compact 1080p"}},
 		"/api/v3/movie":          []map[string]any{{"title": "the Matrix", "tmdbId": 603}, {"title": "Arrival", "tmdbId": 329865, "images": []map[string]string{{"coverType": "poster", "remoteUrl": "https://image.tmdb.org/t/p/original/a.jpg"}}}},
-		"/api/v3/series":         []map[string]any{{"id": 7, "title": "Breaking Bad", "tvdbId": 81189}},
+		"/api/v3/series":         []map[string]any{{"id": 7, "title": "Breaking Bad", "tvdbId": 81189, "tags": []int{5}}},
+		"/api/v3/tag":            []map[string]any{{"id": 5, "label": "keep"}},
 	})
 	jf, _ := fakeService(t, map[string]any{
 		"/Users": []map[string]string{{"Id": "u1", "Name": "anna"}},
@@ -125,6 +126,12 @@ func TestServices(t *testing.T) {
 	}
 	if !slices.Equal(titles, want) {
 		t.Fatalf("titles = %+v", titles)
+	}
+
+	// With a skip tag, the library knows which titles are never replaced.
+	v.SkipTag = "keep"
+	if titles, err = svc.Titles(t.Context(), v); err != nil || titles[0].Skipped || !titles[1].Skipped || titles[2].Skipped {
+		t.Fatalf("skipped titles = %+v, %v", titles, err)
 	}
 
 	tv, movies, err := svc.Profiles(t.Context(), v)

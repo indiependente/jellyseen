@@ -31,6 +31,7 @@ type Series struct {
 	Title            string `json:"title"`
 	TvdbID           int    `json:"tvdbId"`
 	QualityProfileID int    `json:"qualityProfileId"`
+	Tags             []int  `json:"tags"`
 	Poster           Poster `json:"images"`
 }
 
@@ -38,6 +39,7 @@ type Series struct {
 type MovieTitle struct {
 	Title  string `json:"title"`
 	TmdbID int    `json:"tmdbId"`
+	Tags   []int  `json:"tags"`
 	Poster Poster `json:"images"`
 }
 
@@ -82,6 +84,7 @@ type MovieInfo struct {
 	QualityProfileID int
 	FileID           int
 	Size             int64
+	Tags             []int
 }
 
 // Queue holds the episodes and movies with a download in progress.
@@ -101,6 +104,25 @@ func (c *Client) Profiles(ctx context.Context) ([]Profile, error) {
 	var out []Profile
 
 	return out, c.do(ctx, http.MethodGet, "/api/v3/qualityprofile", nil, &out)
+}
+
+// TagID returns the id of the tag with the given label, or 0 when the app
+// has no such tag. A real tag id is never 0.
+func (c *Client) TagID(ctx context.Context, label string) (int, error) {
+	var tags []struct {
+		ID    int    `json:"id"`
+		Label string `json:"label"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/api/v3/tag", nil, &tags); err != nil {
+		return 0, err
+	}
+	for _, t := range tags {
+		if strings.EqualFold(t.Label, label) {
+			return t.ID, nil
+		}
+	}
+
+	return 0, nil
 }
 
 // Series returns every Sonarr series.
@@ -163,9 +185,10 @@ func (c *Client) UnmonitorEpisodes(ctx context.Context, episodeIDs []int) error 
 }
 
 type apiMovie struct {
-	ID               int  `json:"id"`
-	QualityProfileID int  `json:"qualityProfileId"`
-	HasFile          bool `json:"hasFile"`
+	ID               int   `json:"id"`
+	QualityProfileID int   `json:"qualityProfileId"`
+	Tags             []int `json:"tags"`
+	HasFile          bool  `json:"hasFile"`
 	MovieFile        struct {
 		ID   int   `json:"id"`
 		Size int64 `json:"size"`
@@ -173,7 +196,7 @@ type apiMovie struct {
 }
 
 func (m apiMovie) info() *MovieInfo {
-	info := &MovieInfo{ID: m.ID, QualityProfileID: m.QualityProfileID}
+	info := &MovieInfo{ID: m.ID, QualityProfileID: m.QualityProfileID, Tags: m.Tags}
 	if m.HasFile {
 		info.FileID, info.Size = m.MovieFile.ID, m.MovieFile.Size
 	}

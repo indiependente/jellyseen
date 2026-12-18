@@ -35,6 +35,7 @@ type fakeArr struct {
 	movies      map[int]*arr.MovieInfo // by tmdb id
 	queue       arr.Queue
 	commandDone bool
+	tags        map[string]int // tag id by label
 
 	profileSets [][2]int
 	searches    [][]int
@@ -51,6 +52,8 @@ func newFakeArr() *fakeArr {
 }
 
 func (f *fakeArr) Series(context.Context) ([]arr.Series, error) { return f.series, nil }
+
+func (f *fakeArr) TagID(_ context.Context, label string) (int, error) { return f.tags[label], nil }
 
 func (f *fakeArr) Episodes(_ context.Context, id int) ([]arr.EpisodeInfo, error) {
 	return f.episodes[id], nil
@@ -476,6 +479,41 @@ func TestNoUsersFindsNothing(t *testing.T) {
 
 	h.run(t)
 	if len(h.last.Found) != 0 {
+		t.Fatalf("found %v", found(h))
+	}
+}
+
+func TestTitlesWithTheSkipTagAreNotReplaced(t *testing.T) {
+	h := newHarness(t, []jellyfin.Item{arrival, pilot}, false)
+	h.mv.movies[329865] = &arr.MovieInfo{ID: 3, QualityProfileID: 4, FileID: 30, Size: 20 * gb, Tags: []int{8}}
+	withBigEpisode(h)
+	h.tv.series[0].Tags = []int{1, 6}
+	h.r.s.SkipTag = "keep"
+	// The same label has a different id in each app.
+	h.mv.tags = map[string]int{"keep": 8}
+	h.tv.tags = map[string]int{"keep": 6}
+
+	h.run(t)
+	if len(h.last.Found) != 0 || len(h.mv.searches)+len(h.tv.searches) != 0 || len(h.mv.profileSets)+len(h.tv.profileSets) != 0 {
+		t.Fatalf("found %v, searches %v %v", found(h), h.mv.searches, h.tv.searches)
+	}
+
+	// Without the tag in the settings, the two are replaced.
+	h.r.s.SkipTag = ""
+	h.run(t)
+	if !slices.Equal(found(h), []string{"m1", "e1"}) {
+		t.Fatalf("found %v", found(h))
+	}
+}
+
+func TestSkipTagThatAnAppDoesNotHaveSkipsNothing(t *testing.T) {
+	h := newHarness(t, []jellyfin.Item{arrival}, true)
+	// Tag id 0 is "no such tag". A movie with no tags must not match it.
+	h.mv.movies[329865] = &arr.MovieInfo{ID: 3, QualityProfileID: 4, FileID: 30, Size: 20 * gb}
+	h.r.s.SkipTag = "keep"
+
+	h.run(t)
+	if !slices.Equal(found(h), []string{"m1"}) {
 		t.Fatalf("found %v", found(h))
 	}
 }

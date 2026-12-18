@@ -39,6 +39,10 @@ type Values struct {
 	MovieMinGB    float64
 	SearchTimeout time.Duration // give up on a search after this long
 	RetryAfter    time.Duration // search again for an item that had no release
+
+	// SkipTag is the label of a Radarr and Sonarr tag. A movie or a series
+	// with this tag is never replaced. Empty: no title is skipped.
+	SkipTag string
 }
 
 // Defaults returns the settings of a first launch. The URLs, the keys, the

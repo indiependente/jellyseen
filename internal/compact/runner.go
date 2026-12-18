@@ -7,6 +7,7 @@
 //     original profile back, once none of its episodes is still searching;
 //  3. find watched files over the size limits and start a compact search. A
 //     file counts as watched when each Jellyfin user of its title watched it.
+//     A movie or a series with the skip tag is never searched.
 //
 // Radarr has a profile per movie, so a movie moves to the compact profile for
 // good. Sonarr has a profile per series only, so the series moves to the
@@ -63,6 +64,8 @@ type Watched interface {
 }
 
 type commands interface {
+	// TagID returns the id of a tag, or 0 when the app does not have it.
+	TagID(ctx context.Context, label string) (int, error)
 	CommandDone(ctx context.Context, id int) (bool, error)
 	Queue(ctx context.Context) (arr.Queue, error)
 }
@@ -98,6 +101,7 @@ type Settings struct {
 	Timeout         time.Duration // give up on a search after this long
 	Grace           time.Duration // wait this long after a search before trusting an empty queue
 	RetryAfter      time.Duration // search again for an item that had no release
+	SkipTag         string        // titles with this Radarr or Sonarr tag are never replaced
 }
 
 // Runner replaces watched, large files. It is not safe for concurrent use:
@@ -146,7 +150,28 @@ type pass struct {
 	dry   bool
 	only  map[string]bool // nil: every watched item
 	found []Found
+	// Ids of the skip tag in Radarr and in Sonarr. 0: no title is skipped.
+	movieSkipTag, tvSkipTag int
 }
+
+// skipTags reads the id of the skip tag from each app. The label is the same
+// in the two apps, but the ids are not.
+func (r *pass) skipTags(ctx context.Context) (err error) {
+	if r.s.SkipTag == "" {
+		return nil
+	}
+	if r.movieSkipTag, err = r.movies.TagID(ctx, r.s.SkipTag); err != nil {
+		return fmt.Errorf("radarr tags: %w", err)
+	}
+	if r.tvSkipTag, err = r.tv.TagID(ctx, r.s.SkipTag); err != nil {
+		return fmt.Errorf("sonarr tags: %w", err)
+	}
+
+	return nil
+}
+
+// tagged reports whether a title has the skip tag.
+func tagged(tags []int, skip int) bool { return skip != 0 && slices.Contains(tags, skip) }
 
 func (r *Runner) reconcile(ctx context.Context) error {
 	items, err := r.q.ListItemsByState(ctx, StateSearching)
@@ -355,6 +380,9 @@ func (r *pass) discover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := r.skipTags(ctx); err != nil {
+		return err
+	}
 
 	var errs []error
 	bySeries := map[int][]jellyfin.Item{}
@@ -404,7 +432,7 @@ func (r *pass) discover(ctx context.Context) error {
 
 func (r *pass) movie(ctx context.Context, it jellyfin.Item, known bool) error {
 	m, err := r.movies.MovieByTmdb(ctx, it.TmdbID)
-	if err != nil || m == nil || m.FileID == 0 || m.Size < r.s.MovieMinBytes {
+	if err != nil || m == nil || m.FileID == 0 || m.Size < r.s.MovieMinBytes || tagged(m.Tags, r.movieSkipTag) {
 		return err
 	}
 	// A movie the user put on the compact profile is as small as it gets.
@@ -433,6 +461,9 @@ func (r *pass) movie(ctx context.Context, it jellyfin.Item, known bool) error {
 }
 
 func (r *pass) episodes(ctx context.Context, s arr.Series, watched []jellyfin.Item) error {
+	if tagged(s.Tags, r.tvSkipTag) {
+		return nil
+	}
 	_, err := r.q.GetFlip(ctx, int64(s.ID))
 	flipped := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {

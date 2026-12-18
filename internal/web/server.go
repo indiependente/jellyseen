@@ -388,6 +388,8 @@ func parseSettings(r *http.Request, old settings.Values) (settings.Values, error
 		MovieMinGB:      number("movie_min_gb", "movie size limit"),
 		SearchTimeout:   hours("search_timeout_hours", "search timeout"),
 		RetryAfter:      hours("retry_after_hours", "retry time"),
+		// Radarr and Sonarr keep tag labels in lowercase.
+		SkipTag: strings.ToLower(text("skip_tag")),
 	}
 
 	return v, errors.Join(errs...)

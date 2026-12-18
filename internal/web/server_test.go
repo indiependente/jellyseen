@@ -48,7 +48,7 @@ func (f *fakeServices) Profiles(context.Context, settings.Values) (tv, movies []
 func (f *fakeServices) Titles(context.Context, settings.Values) ([]compact.LibraryTitle, error) {
 	return []compact.LibraryTitle{
 		{Kind: settings.KindMovie, ProviderID: 329865, Name: "Arrival", Poster: "https://image.tmdb.org/t/p/w342/arrival.jpg"},
-		{Kind: settings.KindSeries, ProviderID: 81189, Name: "Breaking Bad"},
+		{Kind: settings.KindSeries, ProviderID: 81189, Name: "Breaking Bad", Skipped: true},
 	}, nil
 }
 
@@ -283,7 +283,7 @@ func settingsForm() url.Values {
 		"sonarr_url": {"http://sonarr:8989"}, "sonarr_key": {"sk"}, "sonarr_profile": {"10"},
 		"radarr_url": {"http://radarr:7878"}, "radarr_key": {"rk"}, "radarr_profile": {"25"},
 		"episode_min_gb": {"2.5"}, "movie_min_gb": {"8"},
-		"search_timeout_hours": {"12"}, "retry_after_hours": {"48"},
+		"search_timeout_hours": {"12"}, "retry_after_hours": {"48"}, "skip_tag": {" Keep "},
 	}
 }
 
@@ -374,6 +374,7 @@ func TestSaveSettings(t *testing.T) {
 		SonarrURL: "http://sonarr:8989", SonarrKey: "sk", SonarrProfileID: 10,
 		RadarrURL: "http://radarr:7878", RadarrKey: "rk", RadarrProfileID: 25,
 		EpisodeMinGB: 2.5, MovieMinGB: 8, SearchTimeout: 12 * time.Hour, RetryAfter: 48 * time.Hour,
+		SkipTag: "keep",
 	}
 	if got := loadSettings(t, q); !reflect.DeepEqual(got, want) || !reflect.DeepEqual(svc.verified, want) {
 		t.Fatalf("saved %+v\nverified %+v\nwant %+v", got, svc.verified, want)
@@ -439,6 +440,7 @@ func TestLibrary(t *testing.T) {
 		"Default users",                  // the movie has no users of its own
 		`data-users="u2"`, ">bob</span>", // the series belongs to bob
 		`<template id="user-options">`, // the checklist that each dropdown copies
+		"Skipped",                      // the series has the skip tag
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("library lacks %q", want)

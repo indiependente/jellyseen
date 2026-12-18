@@ -72,6 +72,13 @@ posters or as a list. Press Cmd+K (or Ctrl+K) to search the two kinds at the
 same time. Your browser loads each poster from TMDB or TheTVDB, with the URL
 that Radarr or Sonarr gives.
 
+### Titles that are never replaced
+
+Set a **skip tag** on the settings page, for example `keep`, and add the tag
+with that name to a movie in Radarr or to a series in Sonarr. jellyseen never
+replaces a title that has the tag, and the library shows it as "Skipped".
+A search that started before you added the tag still finishes.
+
 ### Known limits
 
 - While a series is on the compact profile (usually minutes, at most
@@ -102,6 +109,7 @@ restart is necessary.
 | Replace movies at or above | 10 GB | Movies at or above this size are replaced |
 | Give up on a search after | 24 hours | The search timeout |
 | Search again after no release | 168 hours | The retry time for an item that had no release |
+| Skip tag | none | A Radarr and Sonarr tag: a movie or a series with this tag is never replaced |
 
 The settings are stored in the database, API keys included. The page does not
 show a stored key: leave a key field empty to keep the stored key. A job that
