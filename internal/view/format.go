@@ -2,9 +2,13 @@ package view
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/indiependente/jellyseen/internal/jellyfin"
+	"github.com/indiependente/jellyseen/internal/settings"
 	"github.com/indiependente/jellyseen/internal/store"
 )
 
@@ -30,6 +34,20 @@ func keyHint(stored string) string {
 	}
 
 	return ""
+}
+
+var kindLabels = map[string]string{settings.KindMovie: "Movie", settings.KindSeries: "Series"}
+
+// userNames lists the names of the users with the given ids.
+func userNames(users []jellyfin.User, ids []string) string {
+	var names []string
+	for _, u := range users {
+		if slices.Contains(ids, u.ID) {
+			names = append(names, u.Name)
+		}
+	}
+
+	return strings.Join(names, ", ")
 }
 
 // Ago formats a unix time relative to now.

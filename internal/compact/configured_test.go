@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/indiependente/jellyseen/internal/settings"
@@ -35,15 +36,18 @@ func fakeService(t *testing.T, routes map[string]any) (*httptest.Server, *[]stri
 
 func configuredSettings(t *testing.T) (settings.Values, *[]string) {
 	t.Helper()
-	profiles := []map[string]any{{"id": 7, "name": "Compact 1080p"}}
-	arrApp, methods := fakeService(t, map[string]any{"/api/v3/qualityprofile": profiles})
+	arrApp, methods := fakeService(t, map[string]any{
+		"/api/v3/qualityprofile": []map[string]any{{"id": 7, "name": "Compact 1080p"}},
+		"/api/v3/movie":          []map[string]any{{"title": "the Matrix", "tmdbId": 603}, {"title": "Arrival", "tmdbId": 329865}},
+		"/api/v3/series":         []map[string]any{{"id": 7, "title": "Breaking Bad", "tvdbId": 81189}},
+	})
 	jf, _ := fakeService(t, map[string]any{
 		"/Users": []map[string]string{{"Id": "u1", "Name": "anna"}},
 		"/Items": map[string]any{"Items": []any{}},
 	})
 
 	v := settings.Defaults()
-	v.JellyfinURL, v.JellyfinKey, v.JellyfinUser = jf.URL, "k", "anna"
+	v.JellyfinURL, v.JellyfinKey, v.JellyfinUsers = jf.URL, "k", []string{"u1"}
 	v.SonarrURL, v.SonarrKey = arrApp.URL, "k"
 	v.RadarrURL, v.RadarrKey = arrApp.URL, "k"
 
@@ -98,14 +102,37 @@ func TestConfiguredUsesSavedSettings(t *testing.T) {
 	}
 }
 
-func TestVerify(t *testing.T) {
+func TestServices(t *testing.T) {
 	v, _ := configuredSettings(t)
-	if err := Verify(t.Context(), http.DefaultClient, v); err != nil {
+	svc := NewServices(http.DefaultClient)
+
+	if err := svc.Verify(t.Context(), v); err != nil {
 		t.Fatalf("valid settings: %v", err)
 	}
+	users, err := svc.Users(t.Context(), v)
+	if err != nil || len(users) != 1 || users[0].Name != "anna" {
+		t.Fatalf("users = %+v, %v", users, err)
+	}
+	titles, err := svc.Titles(t.Context(), v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []LibraryTitle{
+		{Kind: settings.KindMovie, ProviderID: 329865, Name: "Arrival"},
+		{Kind: settings.KindSeries, ProviderID: 81189, Name: "Breaking Bad"},
+		{Kind: settings.KindMovie, ProviderID: 603, Name: "the Matrix"},
+	}
+	if !slices.Equal(titles, want) {
+		t.Fatalf("titles = %+v", titles)
+	}
 
-	v.JellyfinUser = "nobody"
-	if err := Verify(t.Context(), http.DefaultClient, v); err == nil {
+	// The connections can be checked before a user is selected.
+	v.JellyfinUsers = nil
+	if err := svc.Verify(t.Context(), v); err != nil {
+		t.Fatalf("no user yet: %v", err)
+	}
+	v.JellyfinUsers = []string{"gone"}
+	if err := svc.Verify(t.Context(), v); err == nil {
 		t.Fatal("want an error for a user that Jellyfin does not have")
 	}
 }

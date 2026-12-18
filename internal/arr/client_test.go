@@ -158,3 +158,19 @@ func TestMovieByTmdbMissing(t *testing.T) {
 		t.Fatalf("got %+v, %v; want nil, nil", m, err)
 	}
 }
+
+func TestTitles(t *testing.T) {
+	_, c := newServer(t, map[string]string{
+		"GET /api/v3/movie":  `[{"id":3,"title":"Arrival","tmdbId":329865}]`,
+		"GET /api/v3/series": `[{"id":7,"title":"Breaking Bad","tvdbId":81189,"qualityProfileId":4}]`,
+	})
+
+	movies, err := c.Movies(t.Context())
+	if err != nil || len(movies) != 1 || movies[0] != (MovieTitle{Title: "Arrival", TmdbID: 329865}) {
+		t.Fatalf("movies = %+v, %v", movies, err)
+	}
+	series, err := c.Series(t.Context())
+	if err != nil || len(series) != 1 || series[0].Title != "Breaking Bad" {
+		t.Fatalf("series = %+v, %v", series, err)
+	}
+}

@@ -16,6 +16,8 @@ import (
 	"github.com/a-h/templ"
 
 	"github.com/indiependente/jellyseen/assets"
+	"github.com/indiependente/jellyseen/internal/compact"
+	"github.com/indiependente/jellyseen/internal/jellyfin"
 	"github.com/indiependente/jellyseen/internal/jobs"
 	"github.com/indiependente/jellyseen/internal/settings"
 	"github.com/indiependente/jellyseen/internal/store"
@@ -31,19 +33,24 @@ type Jobs interface {
 	SetInterval(ctx context.Context, d time.Duration) error
 }
 
-// Verify reports whether Jellyfin, Sonarr and Radarr accept the settings.
-type Verify func(ctx context.Context, v settings.Values) error
-
-type server struct {
-	q      *store.Queries
-	jobs   Jobs
-	verify Verify
+// Services is what the settings page and the library page read from
+// Jellyfin, Sonarr and Radarr.
+type Services interface {
+	// Verify reports whether the three services accept the settings.
+	Verify(ctx context.Context, v settings.Values) error
+	Users(ctx context.Context, v settings.Values) ([]jellyfin.User, error)
+	Titles(ctx context.Context, v settings.Values) ([]compact.LibraryTitle, error)
 }
 
-// New returns the HTTP handler for the dashboard. The settings page calls
-// verify before it saves.
-func New(q *store.Queries, jobs Jobs, verify Verify) http.Handler {
-	s := &server{q: q, jobs: jobs, verify: verify}
+type server struct {
+	q    *store.Queries
+	jobs Jobs
+	svc  Services
+}
+
+// New returns the HTTP handler for the dashboard.
+func New(q *store.Queries, jobs Jobs, svc Services) http.Handler {
+	s := &server{q: q, jobs: jobs, svc: svc}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.page)
 	mux.HandleFunc("GET /live", s.live)
@@ -52,6 +59,8 @@ func New(q *store.Queries, jobs Jobs, verify Verify) http.Handler {
 	mux.HandleFunc("GET /jobs/{id}", s.job)
 	mux.HandleFunc("GET /settings", s.settings)
 	mux.HandleFunc("POST /settings", s.saveSettings)
+	mux.HandleFunc("GET /library", s.library)
+	mux.HandleFunc("POST /library/{kind}/{id}", s.saveTitleUsers)
 	mux.HandleFunc("POST /jobs/{id}/apply", s.apply)
 	mux.HandleFunc("GET /api/stats", s.stats)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
@@ -266,10 +275,20 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
-	renderSettings(w, r, view.SettingsPage, view.Settings{Values: v})
+	s.renderSettings(w, r, view.SettingsPage, view.Settings{Values: v})
 }
 
-func renderSettings(w http.ResponseWriter, r *http.Request, comp func(view.Settings) templ.Component, d view.Settings) {
+// renderSettings adds the Jellyfin users to the page when the connection to
+// Jellyfin is known.
+func (s *server) renderSettings(w http.ResponseWriter, r *http.Request, comp func(view.Settings) templ.Component, d view.Settings) {
+	if d.Values.JellyfinURL != "" && d.Values.JellyfinKey != "" {
+		users, err := s.svc.Users(r.Context(), d.Values)
+		if err != nil {
+			slog.Error("list the jellyfin users", "err", err)
+			d.UsersError = "Jellyfin did not return its users: " + err.Error()
+		}
+		d.Users = users
+	}
 	if err := comp(d).Render(r.Context(), w); err != nil {
 		slog.Error("render", "err", err)
 	}
@@ -293,10 +312,10 @@ func (s *server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		err = v.Validate()
 	}
 	if err == nil {
-		err = s.verify(r.Context(), v)
+		err = s.svc.Verify(r.Context(), v)
 	}
 	if err != nil {
-		renderSettings(w, r, view.SettingsForm, view.Settings{Values: v, Error: err.Error()})
+		s.renderSettings(w, r, view.SettingsForm, view.Settings{Values: v, Error: err.Error()})
 
 		return
 	}
@@ -305,7 +324,11 @@ func (s *server) saveSettings(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
-	renderSettings(w, r, view.SettingsForm, view.Settings{Values: v, Message: "Saved. The next job uses these settings."})
+	msg := "Saved. The next job uses these settings."
+	if !v.Configured() {
+		msg = "Saved. Now select the Jellyfin users whose watched items count, and save again."
+	}
+	s.renderSettings(w, r, view.SettingsForm, view.Settings{Values: v, Message: msg})
 }
 
 func parseSettings(r *http.Request, old settings.Values) (settings.Values, error) {
@@ -332,7 +355,7 @@ func parseSettings(r *http.Request, old settings.Values) (settings.Values, error
 	v := settings.Values{
 		JellyfinURL:   text("jellyfin_url"),
 		JellyfinKey:   secret("jellyfin_key", old.JellyfinKey),
-		JellyfinUser:  text("jellyfin_user"),
+		JellyfinUsers: r.Form["jellyfin_user"],
 		SonarrURL:     text("sonarr_url"),
 		SonarrKey:     secret("sonarr_key", old.SonarrKey),
 		SonarrProfile: text("sonarr_profile"),
@@ -346,4 +369,70 @@ func parseSettings(r *http.Request, old settings.Values) (settings.Values, error
 	}
 
 	return v, errors.Join(errs...)
+}
+
+// library lists the movies and the series, each with its Jellyfin users.
+func (s *server) library(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	v, err := settings.Load(ctx, s.q)
+	if err != nil {
+		fail(w, "load the settings", err)
+
+		return
+	}
+	if !v.Configured() {
+		http.Redirect(w, r, "/settings", http.StatusSeeOther)
+
+		return
+	}
+	users, err := s.svc.Users(ctx, v)
+	if err != nil {
+		fail(w, "list the Jellyfin users", err)
+
+		return
+	}
+	titles, err := s.svc.Titles(ctx, v)
+	if err != nil {
+		fail(w, "list the movies and the series", err)
+
+		return
+	}
+	own, err := settings.TitleUsers(ctx, s.q)
+	if err != nil {
+		fail(w, "load the users of the titles", err)
+
+		return
+	}
+	if err := view.LibraryPage(view.Library{Users: users, Defaults: v.JellyfinUsers, Titles: titles, Own: own}).Render(ctx, w); err != nil {
+		slog.Error("render", "err", err)
+	}
+}
+
+// saveTitleUsers stores the users of one title. No user gives the title the
+// default users again.
+func (s *server) saveTitleUsers(w http.ResponseWriter, r *http.Request) {
+	if !fromHTMX(w, r) {
+		return
+	}
+	kind := r.PathValue("kind")
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || (kind != settings.KindMovie && kind != settings.KindSeries) {
+		http.NotFound(w, r)
+
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+
+		return
+	}
+	users := r.PostForm["user"]
+	if err := settings.SetTitleUsers(r.Context(), s.q, settings.Title{Kind: kind, ProviderID: id}, users); err != nil {
+		fail(w, "save the users of the title", err)
+
+		return
+	}
+	if err := view.TitleStatus(len(users) > 0).Render(r.Context(), w); err != nil {
+		slog.Error("render", "err", err)
+	}
 }

@@ -1,4 +1,4 @@
-// Package jellyfin reads what a Jellyfin user has watched.
+// Package jellyfin reads the Jellyfin users and what each has watched.
 package jellyfin
 
 import (
@@ -20,7 +20,13 @@ const (
 	Episode Kind = "episode"
 )
 
-// Item is a movie or an episode the user has watched.
+// User is a Jellyfin user.
+type User struct {
+	ID   string `json:"Id"`
+	Name string `json:"Name"`
+}
+
+// Item is a movie or an episode a user has watched.
 type Item struct {
 	ID           string
 	Kind         Kind
@@ -35,13 +41,19 @@ type Item struct {
 type Client struct {
 	base string
 	key  string
-	user string
 	http *http.Client
 }
 
-// New returns a client that reads the watched items of the named user.
-func New(base, key, user string, hc *http.Client) *Client {
-	return &Client{base: strings.TrimRight(base, "/"), key: key, user: user, http: hc}
+// New returns a client for the Jellyfin server at base.
+func New(base, key string, hc *http.Client) *Client {
+	return &Client{base: strings.TrimRight(base, "/"), key: key, http: hc}
+}
+
+// Users returns every Jellyfin user.
+func (c *Client) Users(ctx context.Context) ([]User, error) {
+	var users []User
+
+	return users, c.get(ctx, "/Users", nil, &users)
 }
 
 type apiItem struct {
@@ -55,13 +67,9 @@ type apiItem struct {
 	ProviderIDs       map[string]string `json:"ProviderIds"`
 }
 
-// PlayedItems returns every movie and episode the user has marked as played.
-func (c *Client) PlayedItems(ctx context.Context) ([]Item, error) {
-	userID, err := c.UserID(ctx)
-	if err != nil {
-		return nil, err
-	}
-
+// PlayedItems returns every movie and episode that the user with the given id
+// has marked as played.
+func (c *Client) PlayedItems(ctx context.Context, userID string) ([]Item, error) {
 	q := url.Values{
 		"userId":           {userID},
 		"IsPlayed":         {"true"},
@@ -125,21 +133,6 @@ func (c *Client) seriesTvdbIDs(ctx context.Context, items []apiItem) (map[string
 	}
 
 	return out, nil
-}
-
-// UserID returns the id of the configured user.
-func (c *Client) UserID(ctx context.Context) (string, error) {
-	var users []struct{ ID, Name string }
-	if err := c.get(ctx, "/Users", nil, &users); err != nil {
-		return "", err
-	}
-	for _, u := range users {
-		if strings.EqualFold(u.Name, c.user) {
-			return u.ID, nil
-		}
-	}
-
-	return "", fmt.Errorf("jellyfin user %q not found", c.user)
 }
 
 func (c *Client) get(ctx context.Context, path string, q url.Values, out any) error {

@@ -27,9 +27,16 @@ func New(base, key string, hc *http.Client) *Client {
 
 // Series is a Sonarr series.
 type Series struct {
-	ID               int `json:"id"`
-	TvdbID           int `json:"tvdbId"`
-	QualityProfileID int `json:"qualityProfileId"`
+	ID               int    `json:"id"`
+	Title            string `json:"title"`
+	TvdbID           int    `json:"tvdbId"`
+	QualityProfileID int    `json:"qualityProfileId"`
+}
+
+// MovieTitle names a Radarr movie.
+type MovieTitle struct {
+	Title  string `json:"title"`
+	TmdbID int    `json:"tmdbId"`
 }
 
 // EpisodeInfo is a Sonarr episode.
@@ -163,6 +170,13 @@ func (c *Client) MovieByTmdb(ctx context.Context, tmdbID int) (*MovieInfo, error
 	}
 
 	return out[0].info(), nil
+}
+
+// Movies returns the title of every Radarr movie.
+func (c *Client) Movies(ctx context.Context) ([]MovieTitle, error) {
+	var out []MovieTitle
+
+	return out, c.do(ctx, http.MethodGet, "/api/v3/movie", nil, &out)
 }
 
 // Movie returns one Radarr movie.

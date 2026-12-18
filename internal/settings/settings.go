@@ -21,9 +21,11 @@ var ErrNotConfigured = errors.New("jellyseen is not configured: open the setting
 
 // Values are the settings.
 type Values struct {
-	JellyfinURL  string
-	JellyfinKey  string
-	JellyfinUser string // the user whose watched items count
+	JellyfinURL string
+	JellyfinKey string
+	// JellyfinUsers holds the ids of the default users. A file counts as
+	// watched when each user of its title watched it.
+	JellyfinUsers []string
 
 	SonarrURL     string
 	SonarrKey     string
@@ -40,7 +42,7 @@ type Values struct {
 }
 
 // Defaults returns the settings of a first launch. The URLs, the keys and the
-// user are empty.
+// users are empty.
 func Defaults() Values {
 	return Values{
 		SonarrProfile: "Compact 1080p",
@@ -79,10 +81,13 @@ func Save(ctx context.Context, q *store.Queries, v Values) error {
 	return q.SetSetting(ctx, store.SetSettingParams{Key: key, Value: string(raw)})
 }
 
-// Configured reports whether the settings are complete enough to run a job.
-func (v Values) Configured() bool { return v.Validate() == nil }
+// Configured reports whether the settings are complete enough to run a job:
+// they are valid and a minimum of one default user is selected.
+func (v Values) Configured() bool { return v.Validate() == nil && len(v.JellyfinUsers) > 0 }
 
 // Validate returns what is missing or wrong, without a call to the services.
+// The users can be empty: the list of users comes from Jellyfin, so the
+// connection is saved first.
 func (v Values) Validate() error {
 	var errs []error
 	for _, f := range []struct{ name, value string }{
@@ -94,7 +99,7 @@ func (v Values) Validate() error {
 	}
 	for _, f := range []struct{ name, value string }{
 		{"Jellyfin API key", v.JellyfinKey}, {"Sonarr API key", v.SonarrKey}, {"Radarr API key", v.RadarrKey},
-		{"Jellyfin user", v.JellyfinUser}, {"Sonarr profile", v.SonarrProfile}, {"Radarr profile", v.RadarrProfile},
+		{"Sonarr profile", v.SonarrProfile}, {"Radarr profile", v.RadarrProfile},
 	} {
 		if f.value == "" {
 			errs = append(errs, fmt.Errorf("the %s is missing", f.name))

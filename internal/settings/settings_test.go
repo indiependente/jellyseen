@@ -2,6 +2,8 @@ package settings
 
 import (
 	"path/filepath"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -21,7 +23,7 @@ func newQueries(t *testing.T) *store.Queries {
 
 func complete() Values {
 	v := Defaults()
-	v.JellyfinURL, v.JellyfinKey, v.JellyfinUser = "http://jellyfin:8096", "jk", "anna"
+	v.JellyfinURL, v.JellyfinKey, v.JellyfinUsers = "http://jellyfin:8096", "jk", []string{"u1", "u2"}
 	v.SonarrURL, v.SonarrKey = "http://sonarr:8989", "sk"
 	v.RadarrURL, v.RadarrKey = "http://radarr:7878", "rk"
 
@@ -33,7 +35,7 @@ func TestLoadReturnsDefaultsOnFirstLaunch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v != Defaults() {
+	if !reflect.DeepEqual(v, Defaults()) {
 		t.Fatalf("got %+v, want the defaults", v)
 	}
 	if v.EpisodeMinGB != 3 || v.MovieMinGB != 10 || v.SearchTimeout != 24*time.Hour || v.RetryAfter != 168*time.Hour {
@@ -54,7 +56,7 @@ func TestSaveThenLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 	if !got.Configured() {
@@ -67,7 +69,6 @@ func TestValidate(t *testing.T) {
 		"missing url":      func(v *Values) { v.SonarrURL = "" },
 		"url without host": func(v *Values) { v.RadarrURL = "radarr" },
 		"missing key":      func(v *Values) { v.JellyfinKey = "" },
-		"missing user":     func(v *Values) { v.JellyfinUser = "" },
 		"missing profile":  func(v *Values) { v.RadarrProfile = "" },
 		"negative size":    func(v *Values) { v.MovieMinGB = -1 },
 		"zero timeout":     func(v *Values) { v.SearchTimeout = 0 },
@@ -84,5 +85,47 @@ func TestValidate(t *testing.T) {
 	}
 	if err := complete().Validate(); err != nil {
 		t.Fatalf("complete settings: %v", err)
+	}
+}
+
+func TestConfiguredNeedsAUser(t *testing.T) {
+	v := complete()
+	v.JellyfinUsers = nil
+	if err := v.Validate(); err != nil {
+		t.Fatalf("the connections can be saved before the users are selected: %v", err)
+	}
+	if v.Configured() {
+		t.Fatal("settings with no user must not count as configured")
+	}
+}
+
+func TestTitleUsers(t *testing.T) {
+	q := newQueries(t)
+	ctx := t.Context()
+	movie := Title{Kind: KindMovie, ProviderID: 329865}
+	series := Title{Kind: KindSeries, ProviderID: 81189}
+
+	for title, users := range map[Title][]string{movie: {"u1"}, series: {"u1", "u2"}} {
+		if err := SetTitleUsers(ctx, q, title, users); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := SetTitleUsers(ctx, q, movie, []string{"u2"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := TitleUsers(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || !slices.Equal(got[movie], []string{"u2"}) || !slices.Equal(got[series], []string{"u1", "u2"}) {
+		t.Fatalf("got %v", got)
+	}
+
+	// An empty selection removes the override.
+	if err := SetTitleUsers(ctx, q, movie, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = TitleUsers(ctx, q); len(got) != 1 {
+		t.Fatalf("after the delete: %v", got)
 	}
 }

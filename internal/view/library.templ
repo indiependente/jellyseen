@@ -1,0 +1,70 @@
+package view
+
+import (
+	"slices"
+	"strconv"
+
+	"github.com/indiependente/jellyseen/internal/compact"
+	"github.com/indiependente/jellyseen/internal/jellyfin"
+	"github.com/indiependente/jellyseen/internal/settings"
+)
+
+// Library holds what the library page shows. Own has the titles with their
+// own selection of users.
+type Library struct {
+	Users    []jellyfin.User
+	Defaults []string
+	Titles   []compact.LibraryTitle
+	Own      map[settings.Title][]string
+}
+
+templ LibraryPage(l Library) {
+	@layout() {
+		<div class="space-y-1">
+			<h1 class="text-xl font-semibold">Library</h1>
+			<p class="text-sm opacity-70">
+				A file counts as watched when each user of its title watched it. Select users to give a title its own users.
+				A title with no user selected uses the default users: { userNames(l.Users, l.Defaults) }. A change is saved at once.
+			</p>
+		</div>
+		<div class="overflow-x-auto rounded-box bg-base-100 shadow">
+			<table class="table table-sm table-zebra">
+				<thead>
+					<tr><th>Title</th><th>Kind</th><th>Users</th></tr>
+				</thead>
+				<tbody>
+					for _, t := range l.Titles {
+						<tr>
+							<td class="font-medium">{ t.Name }</td>
+							<td class="opacity-70">{ kindLabels[t.Kind] }</td>
+							<td>
+								<form class="flex flex-wrap items-center gap-x-4 gap-y-1" hx-post={ "/library/" + t.Kind + "/" + strconv.Itoa(t.ProviderID) } hx-trigger="change" hx-target="find .status" hx-swap="outerHTML">
+									for _, u := range l.Users {
+										<label class="flex items-center gap-1 text-sm">
+											<input type="checkbox" class="checkbox checkbox-xs" name="user" value={ u.ID } checked?={ slices.Contains(l.Own[t.Title], u.ID) }/>
+											{ u.Name }
+										</label>
+									}
+									@TitleStatus(len(l.Own[t.Title]) > 0)
+								</form>
+							</td>
+						</tr>
+					}
+					if len(l.Titles) == 0 {
+						<tr><td colspan="3" class="text-center opacity-60 py-6">Radarr and Sonarr have no movie or series.</td></tr>
+					}
+				</tbody>
+			</table>
+		</div>
+	}
+}
+
+// TitleStatus tells whether a title has its own users. It is the part of a
+// row that a change replaces.
+templ TitleStatus(own bool) {
+	if own {
+		<span class="badge badge-sm badge-primary badge-outline status">Own users</span>
+	} else {
+		<span class="badge badge-sm badge-ghost status">Default users</span>
+	}
+}

@@ -59,3 +59,9 @@ type Setting struct {
 	Key   string
 	Value string
 }
+
+type TitleUser struct {
+	Kind       string
+	ProviderID int64
+	UserIds    string
+}
