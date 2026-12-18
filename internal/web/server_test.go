@@ -186,3 +186,31 @@ func TestUnknownPathIs404(t *testing.T) {
 		t.Fatalf("code %d", rec.Code)
 	}
 }
+
+func TestStatsAPI(t *testing.T) {
+	h, q, _ := newTestServer(t)
+	ctx := t.Context()
+	for _, it := range []store.UpsertItemParams{
+		{JellyfinID: "a", Kind: "movie", Title: "A", ArrID: 1, OldFileID: 1, OldSize: 20e9, State: "searching", CreatedAt: 1, UpdatedAt: 1},
+		{JellyfinID: "b", Kind: "movie", Title: "B", ArrID: 2, OldFileID: 2, OldSize: 10e9, State: "searching", CreatedAt: 1, UpdatedAt: 1},
+	} {
+		if err := q.UpsertItem(ctx, it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := q.FinishItem(ctx, store.FinishItemParams{State: "done", NewSize: 4e9, UpdatedAt: 2, JellyfinID: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.EnqueueJob(ctx, store.EnqueueJobParams{DryRun: 1, Trigger: "manual", CreatedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := do(t, h, http.MethodGet, "/api/stats", nil, false)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("code %d, type %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	want := `{"saved_bytes":6000000000,"replaced":1,"searching":1,"no_release":0,"queued_jobs":1}`
+	if got := strings.TrimSpace(rec.Body.String()); got != want {
+		t.Fatalf("got %s\nwant %s", got, want)
+	}
+}

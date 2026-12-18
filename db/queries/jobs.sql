@@ -42,3 +42,6 @@ FROM job_items ji
 LEFT JOIN items i ON i.jellyfin_id = ji.jellyfin_id
 WHERE ji.job_id = ?
 ORDER BY ji.old_size DESC;
+
+-- name: CountQueuedJobs :one
+SELECT count(*) FROM jobs WHERE state = 'queued';

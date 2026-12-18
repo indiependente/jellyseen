@@ -82,6 +82,22 @@ All settings come from the environment.
 | `ADDR` | `:8080` | Listen address of the dashboard |
 | `DB_PATH` | `jellyseen.db` | SQLite database file |
 
+`GET /api/stats` returns the totals as JSON (`saved_bytes`, `replaced`,
+`searching`, `no_release`, `queued_jobs`), for example for Homepage's
+`customapi` widget:
+
+```yaml
+- jellyseen:
+    href: http://jellyseen:8080
+    widget:
+      type: customapi
+      url: http://jellyseen:8080/api/stats
+      mappings:
+        - { field: saved_bytes, label: Saved, format: bytes }
+        - { field: replaced, label: Replaced, format: number }
+        - { field: searching, label: Searching, format: number }
+```
+
 The dashboard has no authentication: run it on a trusted network or behind a
 reverse proxy that adds it.
 

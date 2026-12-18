@@ -4,6 +4,7 @@ package web
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -43,6 +44,7 @@ func New(q *store.Queries, jobs Jobs) http.Handler {
 	mux.HandleFunc("POST /schedule", s.schedule)
 	mux.HandleFunc("GET /jobs/{id}", s.job)
 	mux.HandleFunc("POST /jobs/{id}/apply", s.apply)
+	mux.HandleFunc("GET /api/stats", s.stats)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(assets.Static())))
 
@@ -89,6 +91,32 @@ func fail(w http.ResponseWriter, what string, err error) {
 
 func (s *server) page(w http.ResponseWriter, r *http.Request) { s.render(w, r, "", view.Page) }
 func (s *server) live(w http.ResponseWriter, r *http.Request) { s.render(w, r, "", view.Live) }
+
+// stats serves the totals as JSON, for dashboards such as Homepage's
+// customapi widget.
+func (s *server) stats(w http.ResponseWriter, r *http.Request) {
+	st, err := s.q.Stats(r.Context())
+	if err != nil {
+		fail(w, "load the stats", err)
+
+		return
+	}
+	queued, err := s.q.CountQueuedJobs(r.Context())
+	if err != nil {
+		fail(w, "load the stats", err)
+
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		SavedBytes int64 `json:"saved_bytes"`
+		Replaced   int64 `json:"replaced"`
+		Searching  int64 `json:"searching"`
+		NoRelease  int64 `json:"no_release"`
+		QueuedJobs int64 `json:"queued_jobs"`
+	}{st.SavedBytes, st.Done, st.Searching, st.NoRelease, queued})
+}
 
 // fromHTMX reports whether the request came from the dashboard. A browser
 // sends the HX-Request header cross-origin only after a CORS preflight, which

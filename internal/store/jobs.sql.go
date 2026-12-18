@@ -81,6 +81,17 @@ func (q *Queries) CountPendingScheduledJobs(ctx context.Context) (int64, error) 
 	return count, err
 }
 
+const countQueuedJobs = `-- name: CountQueuedJobs :one
+SELECT count(*) FROM jobs WHERE state = 'queued'
+`
+
+func (q *Queries) CountQueuedJobs(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countQueuedJobs)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const enqueueJob = `-- name: EnqueueJob :one
 INSERT INTO jobs (dry_run, trigger, source_job_id, created_at) VALUES (?, ?, ?, ?) RETURNING id
 `
